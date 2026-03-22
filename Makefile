@@ -5,7 +5,7 @@ PYTHON = venv/bin/python
 
 # Set up the virtual environment and install dependencies
 setup:
-	python -m venv venv
+	python3 -m venv venv
 	venv/bin/pip install -r requirements.txt
 
 # Run all tests

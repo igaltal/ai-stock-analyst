@@ -18,7 +18,11 @@ def start_ui():
     print("Starting Streamlit UI...")
     venv_dir = os.path.dirname(os.path.dirname(sys.executable))
     streamlit_path = os.path.join(venv_dir, 'bin', 'streamlit')
-    ui_process = subprocess.Popen([streamlit_path, 'run', 'streamlit_app.py'])
+    ui_process = subprocess.Popen([
+        streamlit_path, 'run', 'streamlit_app.py',
+        '--browser.gatherUsageStats=false',
+        '--server.headless=true',
+    ])
     return ui_process
 
 def signal_handler(sig, frame):
