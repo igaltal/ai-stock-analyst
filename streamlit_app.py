@@ -1,5 +1,15 @@
+"""
+AI Stock Analyst — Cyber Intelligence Terminal.
+
+A dark, neon "hacker terminal" front-end that scans live market data sources,
+runs the quantitative intelligence engine, and renders a full recommendation
+dashboard: confidence gauge, Buy/Hold/Sell probabilities, a signal matrix,
+a short-term forecast, an event timeline (past + upcoming), and a live news
+feed. English UI. All figures are model-derived from real data.
+"""
+
 import os
-import random
+import time
 from datetime import datetime
 
 import pandas as pd
@@ -9,445 +19,377 @@ import streamlit as st
 from dotenv import load_dotenv
 from plotly.subplots import make_subplots
 
+from ui_theme import (
+    CYBER_CSS,
+    forecast_card_html,
+    header_html,
+    news_feed_html,
+    probability_bars_html,
+    rating_banner_html,
+    scan_terminal_html,
+    signal_matrix_html,
+    timeline_html,
+)
+
 load_dotenv()
 
-st.set_page_config(page_title="AI Stock Analyst", page_icon="📈", layout="wide")
+st.set_page_config(
+    page_title="AI Stock Analyst // Cyber Terminal",
+    page_icon="🛰️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 API_URL = os.environ.get("API_URL", "http://localhost:5001/api/stock/analyze")
 
-# ---------------------------------------------------------------------------
-# i18n strings
-# ---------------------------------------------------------------------------
+NEON = {"Buy": "#00ff9c", "Hold": "#ffcf3f", "Sell": "#ff3b6b"}
 
-LANGUAGES: dict[str, dict] = {
-    "English": {
-        "title": "🤖 AI Stock Analyst",
-        "subtitle": "AI-powered investment recommendations based on real-time news & technicals",
-        "enter_ticker": "Enter Stock Ticker (e.g., AAPL, TSLA, MSFT)",
-        "analyze_button": "Analyze",
-        "please_enter": "Please enter a stock ticker.",
-        "analyzing": "Analyzing {}... Please wait.",
-        "api_error": "API Error: {}",
-        "connection_error": "Cannot connect to API server: {}",
-        "mock_data_warning": "⚠️ Using mock data — API server is not available.",
-        "sector": "Sector:", "industry": "Industry:", "country": "Country:",
-        "employees": "Employees:", "website": "Website:",
-        "current_price": "Current Price", "price_change": "Price Change (30d)",
-        "sentiment": "Sentiment", "company_description": "Company Description",
-        "price_trend": "Price Trend (Last 30 Days)", "ai_analysis": "AI Analysis",
-        "recommendation": "Recommendation:", "summary": "Summary", "reasoning": "Reasoning",
-        "recent_news": "Recent News", "no_news": "No recent news articles found.",
-        "read_more": "Read more", "how_it_works": "How it works",
-        "step1": "1. Enter a stock ticker symbol (e.g., AAPL for Apple Inc.)",
-        "step2": "2. Our system fetches the latest news about the company",
-        "step3": "3. AI analyzes news sentiment and technical indicators (RSI, SMA)",
-        "step4": "4. You receive a clear investment recommendation: Buy, Hold, or Sell",
-        "powered_by": "Powered by GPT-4o-mini, real-time market data, and technical analysis",
-        "disclaimer": "Disclaimer: This tool is for informational purposes only. It is not financial advice. Always consult a qualified financial advisor before making investment decisions.",
-        "footer": "© 2025 AI Stock Analyst | Built with Streamlit, Flask & OpenAI",
-        "watchlist": "Watchlist", "technicals": "Technical Indicators",
-        "rsi": "RSI-14", "sma20": "SMA-20", "sma50": "SMA-50",
-    },
-    "Hebrew": {
-        "title": "🤖 אנליסט מניות AI",
-        "subtitle": "המלצות השקעה מבוססות AI על סמך חדשות ואינדיקטורים טכניים",
-        "enter_ticker": "הזן סימול מניה (לדוגמה: AAPL, TSLA, MSFT)",
-        "analyze_button": "נתח",
-        "please_enter": "אנא הזן סימול מניה.",
-        "analyzing": "מנתח את {}... אנא המתן.",
-        "api_error": "שגיאת API: {}",
-        "connection_error": "לא ניתן להתחבר לשרת ה-API: {}",
-        "mock_data_warning": "⚠️ משתמש בנתונים לדוגמה — שרת ה-API אינו זמין.",
-        "sector": "סקטור:", "industry": "תעשייה:", "country": "מדינה:",
-        "employees": "עובדים:", "website": "אתר:",
-        "current_price": "מחיר נוכחי", "price_change": "שינוי מחיר (30 ימים)",
-        "sentiment": "סנטימנט", "company_description": "תיאור החברה",
-        "price_trend": "מגמת מחיר (30 ימים אחרונים)", "ai_analysis": "ניתוח AI",
-        "recommendation": "המלצה:", "summary": "סיכום", "reasoning": "נימוק",
-        "recent_news": "חדשות אחרונות", "no_news": "לא נמצאו חדשות.",
-        "read_more": "קרא עוד", "how_it_works": "איך זה עובד",
-        "step1": "1. הזן סימול מניה",
-        "step2": "2. המערכת מביאה חדשות עדכניות",
-        "step3": "3. AI מנתח סנטימנט ואינדיקטורים טכניים (RSI, SMA)",
-        "step4": "4. אתה מקבל המלצה ברורה: קנה, החזק או מכור",
-        "powered_by": "מופעל על ידי GPT-4o-mini ונתוני שוק בזמן אמת",
-        "disclaimer": "הצהרה: כלי זה מספק מידע בלבד ואינו ייעוץ פיננסי.",
-        "footer": "© 2025 אנליסט מניות AI | נבנה עם Streamlit, Flask ו-OpenAI",
-        "watchlist": "רשימת מעקב", "technicals": "אינדיקטורים טכניים",
-        "rsi": "RSI-14", "sma20": "SMA-20", "sma50": "SMA-50",
-    },
-}
+st.markdown(CYBER_CSS, unsafe_allow_html=True)
+
 
 # ---------------------------------------------------------------------------
-# Mock data generator (used when API is down)
+# Data acquisition — API first, in-process engine as fallback
 # ---------------------------------------------------------------------------
 
-def generate_mock_data(ticker: str) -> dict:
-    dates = pd.date_range(end=pd.Timestamp.now(), periods=60, freq="D")
-    base = random.uniform(100, 200)
-    closes = [base + i * 0.3 + random.uniform(-5, 5) for i in range(len(dates))]
-    volumes = [random.randint(5_000_000, 15_000_000) for _ in dates]
+def fetch_analysis(ticker: str) -> dict:
+    """Try the Flask API; fall back to running the analyzer in-process."""
+    try:
+        resp = requests.post(
+            API_URL, json={"ticker": ticker},
+            headers={"Content-Type": "application/json"}, timeout=45,
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    except requests.exceptions.RequestException:
+        pass
 
-    price_data = [{"date": d.strftime("%Y-%m-%d"), "close": c} for d, c in zip(dates, closes)]
-    volume_data = [{"date": d.strftime("%Y-%m-%d"), "volume": v} for d, v in zip(dates, volumes)]
+    # In-process fallback so the terminal works without the API server.
+    from app.models.stock_analyzer import StockAnalyzer
 
-    closes_series = pd.Series(closes)
-    sma20 = closes_series.rolling(20).mean().tolist()
-    sma50 = closes_series.rolling(50).mean().tolist()
-
-    current_price = closes[-1]
-    price_change = closes[-1] - closes[0]
-    sentiment = random.choice(["Positive", "Neutral", "Negative"])
-    rec_map = {"Positive": "Buy", "Neutral": "Hold", "Negative": "Sell"}
-
-    return {
-        "ticker": ticker,
-        "company_name": f"{ticker} Inc.",
-        "current_price": current_price,
-        "price_change": price_change,
-        "price_change_pct": (price_change / closes[0]) * 100,
-        "analysis": {
-            "sentiment": sentiment,
-            "recommendation": rec_map[sentiment],
-            "reasoning": "Mock analysis — API server unavailable.",
-            "summary": f"Mock data for {ticker}.",
-        },
-        "company_info": {
-            "name": f"{ticker} Inc.",
-            "sector": random.choice(["Technology", "Finance", "Healthcare"]),
-            "industry": "Software",
-            "website": f"https://www.{ticker.lower()}.com",
-            "description": f"Demo description for {ticker}.",
-            "country": "USA",
-            "employees": random.randint(1000, 100000),
-        },
-        "news": [
-            {
-                "title": f"{ticker} Reports Strong Quarterly Results",
-                "description": "Mock article.",
-                "source": {"name": "Bloomberg"},
-                "url": "#",
-                "publishedAt": pd.Timestamp.now().strftime("%Y-%m-%d"),
-            }
-        ],
-        "price_data": price_data,
-        "volume_data": volume_data,
-        "technicals": {
-            "rsi": round(random.uniform(30, 70), 2),
-            "sma20": round(closes_series.rolling(20).mean().iloc[-1], 2),
-        },
-        "sma20_series": sma20,
-        "sma50_series": sma50,
-    }
-
-# ---------------------------------------------------------------------------
-# Chart builder
-# ---------------------------------------------------------------------------
-
-def build_price_chart(data: dict, color: str) -> go.Figure:
-    price_df = pd.DataFrame(data["price_data"])
-    price_df["date"] = pd.to_datetime(price_df["date"])
-
-    volume_df = pd.DataFrame(data.get("volume_data", []))
-    has_volume = not volume_df.empty
-
-    fig = make_subplots(
-        rows=2 if has_volume else 1,
-        cols=1,
-        shared_xaxes=True,
-        row_heights=[0.75, 0.25] if has_volume else [1.0],
-        vertical_spacing=0.03,
+    analyzer = StockAnalyzer(
+        news_api_key=os.environ.get("NEWS_API_KEY", ""),
+        openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
+        alpha_vantage_api_key=os.environ.get("ALPHA_VANTAGE_API_KEY", ""),
     )
+    return analyzer.analyze(ticker)
 
-    # Price line
-    fig.add_trace(
-        go.Scatter(
-            x=price_df["date"], y=price_df["close"],
-            mode="lines", name="Price",
-            line=dict(color=color, width=2),
-        ),
-        row=1, col=1,
+
+SCAN_STEPS = [
+    ("[ OK ]", "Establishing encrypted uplink to global market grid"),
+    ("[SCAN]", "Pulling price ticks .............. Yahoo Finance v8 chart feed"),
+    ("[SCAN]", "Harvesting investment headlines .. Google News + Yahoo RSS"),
+    ("[SCAN]", "Querying corporate event calendar  earnings / dividend windows"),
+    ("[CALC]", "Signal engine .................... RSI · MACD · MA-Cross · Momentum"),
+    ("[CALC]", "Sentiment core ................... NLP headline classification"),
+    ("[CALC]", "Probability solver ............... Buy / Hold / Sell distribution"),
+    ("[DONE]", "Intelligence report compiled. Rendering dashboard ..."),
+]
+
+
+def run_scan(ticker: str) -> dict:
+    """Play the scanning animation while the real fetch runs."""
+    placeholder = st.empty()
+    lines: list[tuple[str, str]] = []
+    data: dict = {}
+    for i, (tag, msg) in enumerate(SCAN_STEPS):
+        lines.append((tag, msg.replace("....", "...." )))
+        placeholder.markdown(scan_terminal_html(ticker, lines), unsafe_allow_html=True)
+        # Kick off the real network fetch on the first data step.
+        if i == 1 and not data:
+            data = fetch_analysis(ticker)
+        time.sleep(0.28)
+    if not data:
+        data = fetch_analysis(ticker)
+    time.sleep(0.2)
+    placeholder.empty()
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Charts
+# ---------------------------------------------------------------------------
+
+def confidence_gauge(action: str, confidence: int) -> go.Figure:
+    color = NEON.get(action, "#00e5ff")
+    fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=confidence,
+            number={"suffix": "%", "font": {"color": color, "size": 46,
+                                            "family": "Share Tech Mono, monospace"}},
+            gauge={
+                "axis": {"range": [0, 100], "tickcolor": "#40506a",
+                         "tickfont": {"color": "#6b7a99", "size": 10}},
+                "bar": {"color": color, "thickness": 0.28},
+                "bgcolor": "rgba(0,0,0,0)",
+                "borderwidth": 0,
+                "steps": [
+                    {"range": [0, 40], "color": "rgba(255,255,255,0.03)"},
+                    {"range": [40, 70], "color": "rgba(255,255,255,0.06)"},
+                    {"range": [70, 100], "color": "rgba(255,255,255,0.10)"},
+                ],
+                "threshold": {"line": {"color": color, "width": 3},
+                              "thickness": 0.8, "value": confidence},
+            },
+        )
     )
-
-    # SMA-20
-    sma20 = data.get("sma20_series", [])
-    if sma20 and len(sma20) == len(price_df):
-        sma20_series = pd.Series(sma20)
-        valid = sma20_series.dropna()
-        fig.add_trace(
-            go.Scatter(
-                x=price_df["date"].iloc[sma20_series.notna().values],
-                y=valid,
-                mode="lines", name="SMA-20",
-                line=dict(color="orange", width=1.5, dash="dot"),
-            ),
-            row=1, col=1,
-        )
-
-    # SMA-50
-    sma50 = data.get("sma50_series", [])
-    if sma50 and len(sma50) == len(price_df):
-        sma50_series = pd.Series(sma50)
-        valid = sma50_series.dropna()
-        fig.add_trace(
-            go.Scatter(
-                x=price_df["date"].iloc[sma50_series.notna().values],
-                y=valid,
-                mode="lines", name="SMA-50",
-                line=dict(color="purple", width=1.5, dash="dash"),
-            ),
-            row=1, col=1,
-        )
-
-    # Volume bars
-    if has_volume:
-        volume_df["date"] = pd.to_datetime(volume_df["date"])
-        fig.add_trace(
-            go.Bar(
-                x=volume_df["date"], y=volume_df["volume"],
-                name="Volume",
-                marker_color="rgba(100, 149, 237, 0.5)",
-            ),
-            row=2, col=1,
-        )
-        fig.update_yaxes(title_text="Volume", row=2, col=1)
-
     fig.update_layout(
-        height=480,
-        margin=dict(l=0, r=0, t=10, b=0),
-        template="plotly_white",
-        legend=dict(orientation="h", y=1.05, x=0),
-        hovermode="x unified",
-        xaxis=dict(showgrid=True, gridcolor="lightgray"),
-        yaxis=dict(showgrid=True, gridcolor="lightgray", title_text="Price ($)"),
+        height=230, margin=dict(l=20, r=20, t=30, b=0),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font={"color": color},
     )
     return fig
 
-# ---------------------------------------------------------------------------
-# Session state init
-# ---------------------------------------------------------------------------
 
-for key, default in [("ticker", ""), ("submitted", False), ("watchlist", [])]:
-    if key not in st.session_state:
-        st.session_state[key] = default
+def price_chart(data: dict) -> go.Figure:
+    price_df = pd.DataFrame(data["price_data"])
+    price_df["date"] = pd.to_datetime(price_df["date"])
+    volume_df = pd.DataFrame(data.get("volume_data", []))
+    has_vol = not volume_df.empty
+
+    up = (data.get("price_change") or 0) >= 0
+    line_color = "#00ff9c" if up else "#ff3b6b"
+    fill = "rgba(0,255,156,0.08)" if up else "rgba(255,59,107,0.08)"
+
+    fig = make_subplots(
+        rows=2 if has_vol else 1, cols=1, shared_xaxes=True,
+        row_heights=[0.76, 0.24] if has_vol else [1.0], vertical_spacing=0.04,
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=price_df["date"], y=price_df["close"], mode="lines", name="Price",
+            line=dict(color=line_color, width=2.2), fill="tozeroy", fillcolor=fill,
+        ), row=1, col=1,
+    )
+
+    for series_key, name, col in (("sma20_series", "SMA-20", "#00e5ff"),
+                                  ("sma50_series", "SMA-50", "#b388ff")):
+        series = data.get(series_key, [])
+        if series and len(series) == len(price_df):
+            s = pd.Series(series)
+            fig.add_trace(
+                go.Scatter(
+                    x=price_df["date"].iloc[s.notna().values], y=s.dropna(),
+                    mode="lines", name=name,
+                    line=dict(color=col, width=1.3, dash="dot"),
+                ), row=1, col=1,
+            )
+
+    if has_vol:
+        volume_df["date"] = pd.to_datetime(volume_df["date"])
+        fig.add_trace(
+            go.Bar(x=volume_df["date"], y=volume_df["volume"], name="Volume",
+                   marker_color="rgba(0,229,255,0.28)"),
+            row=2, col=1,
+        )
+
+    axis = dict(showgrid=True, gridcolor="rgba(120,150,200,0.08)", zeroline=False,
+                color="#6b7a99", tickfont=dict(family="Share Tech Mono", size=10))
+    fig.update_layout(
+        height=430, margin=dict(l=0, r=0, t=10, b=0),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        legend=dict(orientation="h", y=1.08, x=0, font=dict(color="#8a9bbd", size=11)),
+        hovermode="x unified",
+        xaxis=axis, yaxis={**axis, "title": None},
+        xaxis2=axis, yaxis2=axis,
+    )
+    return fig
+
 
 # ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
 
+for key, default in [("ticker", ""), ("submitted", False), ("watchlist", [])]:
+    st.session_state.setdefault(key, default)
+
 with st.sidebar:
-    st.image("https://img.icons8.com/fluency/96/000000/economic-growth.png", width=80)
-    language = st.selectbox("Language / שפה", options=list(LANGUAGES.keys()))
-    t = LANGUAGES[language]
+    st.markdown(
+        "<div class='side-brand'>◈ CYBER<span>INTEL</span></div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<div class='side-clock'>◷ {datetime.now().strftime('%Y-%m-%d %H:%M')} UTC</div>",
+        unsafe_allow_html=True,
+    )
 
-    st.write(f"**{datetime.now().strftime('%Y-%m-%d %H:%M')}**")
-
-    st.subheader("Popular Stocks")
-    popular = {"AAPL": "Apple", "MSFT": "Microsoft", "GOOGL": "Google", "AMZN": "Amazon", "TSLA": "Tesla", "NVDA": "NVIDIA"}
-    col1, col2 = st.columns(2)
+    st.markdown("<div class='side-label'>▚ TARGET REGISTRY</div>", unsafe_allow_html=True)
+    popular = {"AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA",
+               "GOOGL": "Alphabet", "AMZN": "Amazon", "TSLA": "Tesla",
+               "META": "Meta", "AMD": "AMD"}
+    cols = st.columns(2)
     for i, (tick, name) in enumerate(popular.items()):
-        btn_col = col1 if i % 2 == 0 else col2
-        if btn_col.button(f"{tick}", help=name):
+        if cols[i % 2].button(tick, help=name, use_container_width=True):
             st.session_state.ticker = tick
             st.session_state.submitted = True
 
-    # Watchlist
     if st.session_state.watchlist:
-        st.markdown("---")
-        st.subheader(t["watchlist"])
-        for entry in reversed(st.session_state.watchlist[-10:]):
-            rec_emoji = {"Buy": "🟢", "Sell": "🔴", "Hold": "🟡"}.get(entry["recommendation"], "⚪")
-            label = f"{rec_emoji} **{entry['ticker']}** — {entry['recommendation']} @ ${entry['price']:.2f}"
-            if st.button(label, key=f"wl_{entry['ticker']}_{entry['ts']}"):
-                st.session_state.ticker = entry["ticker"]
-                st.session_state.submitted = True
+        st.markdown("<div class='side-label'>▚ SCAN HISTORY</div>", unsafe_allow_html=True)
+        for entry in reversed(st.session_state.watchlist[-8:]):
+            c = NEON.get(entry["recommendation"], "#8a9bbd")
+            st.markdown(
+                f"<div class='wl-row' style='border-left:3px solid {c}'>"
+                f"<b style='color:{c}'>{entry['ticker']}</b> "
+                f"<span style='color:{c}'>{entry['recommendation']}</span> "
+                f"<span class='wl-price'>${entry['price']:.2f}</span> "
+                f"<span class='wl-conf'>{entry['confidence']}%</span></div>",
+                unsafe_allow_html=True,
+            )
+
+    st.markdown(
+        "<div class='side-foot'>Model-derived analytics.<br>Not financial advice.</div>",
+        unsafe_allow_html=True,
+    )
+
 
 # ---------------------------------------------------------------------------
-# Main
+# Header + command input
 # ---------------------------------------------------------------------------
 
-st.title(t["title"])
-st.markdown(f"### {t['subtitle']}")
+st.markdown(header_html(), unsafe_allow_html=True)
 
-with st.form("stock_form"):
-    ticker_input = st.text_input(t["enter_ticker"], value=st.session_state.ticker)
-    submitted = st.form_submit_button(t["analyze_button"], use_container_width=True)
-    if submitted:
+with st.form("cmd", clear_on_submit=False):
+    c1, c2 = st.columns([5, 1])
+    with c1:
+        ticker_input = st.text_input(
+            "cmd", value=st.session_state.ticker, label_visibility="collapsed",
+            placeholder="root@market:~$  enter ticker  →  AAPL / TSLA / NVDA ...",
+        )
+    with c2:
+        go_clicked = st.form_submit_button("▶ SCAN", use_container_width=True)
+    if go_clicked:
         st.session_state.ticker = ticker_input
         st.session_state.submitted = True
 
-if st.session_state.submitted and st.session_state.ticker:
-    ticker = st.session_state.ticker.upper()
 
-    with st.spinner(t["analyzing"].format(ticker)):
-        try:
-            response = requests.post(
-                API_URL,
-                json={"ticker": ticker},
-                headers={"Content-Type": "application/json"},
-                timeout=30,
-            )
-            if response.status_code == 200:
-                data = response.json()
-            else:
-                st.error(t["api_error"].format(response.json().get("error", "Unknown error")))
-                data = generate_mock_data(ticker)
-                st.warning(t["mock_data_warning"])
-        except requests.exceptions.RequestException as exc:
-            st.error(t["connection_error"].format(str(exc)))
-            data = generate_mock_data(ticker)
-            st.warning(t["mock_data_warning"])
+# ---------------------------------------------------------------------------
+# Main dashboard
+# ---------------------------------------------------------------------------
 
-    try:
-        if "price_change_pct" not in data or data["price_change_pct"] is None:
-            st.error("Invalid data received from API")
-            st.json(data)
-            st.stop()
+def render_dashboard(data: dict) -> None:
+    an = data["analysis"]
+    action = an["recommendation"]
+    ci = data.get("company_info", {})
 
-        # Save to watchlist
-        current_price = data.get("current_price", 0) or 0
-        wl_entry = {
-            "ticker": ticker,
-            "recommendation": data["analysis"]["recommendation"],
-            "price": current_price,
-            "ts": datetime.now().isoformat(),
-        }
-        # Deduplicate by ticker (keep latest)
-        st.session_state.watchlist = [e for e in st.session_state.watchlist if e["ticker"] != ticker]
-        st.session_state.watchlist.append(wl_entry)
+    # Persist to scan history.
+    entry = {
+        "ticker": data["ticker"], "recommendation": action,
+        "price": data.get("current_price") or 0, "confidence": an.get("confidence", 0),
+    }
+    st.session_state.watchlist = [
+        e for e in st.session_state.watchlist if e["ticker"] != data["ticker"]
+    ] + [entry]
 
-        # Header
+    live = data.get("data_quality") == "live"
+    st.markdown(
+        rating_banner_html(
+            ticker=data["ticker"], company=data["company_name"], rating=an["rating"],
+            action=action, confidence=an.get("confidence", 0),
+            price=data.get("current_price"), change=data.get("price_change"),
+            change_pct=data.get("price_change_pct"), live=live,
+            sector=ci.get("sector", ""), industry=ci.get("industry", ""),
+        ),
+        unsafe_allow_html=True,
+    )
+
+    left, right = st.columns([2, 1], gap="large")
+
+    with left:
+        st.markdown("<div class='sec-title'>◤ SIGNAL MATRIX</div>", unsafe_allow_html=True)
+        st.markdown(signal_matrix_html(data.get("signals", [])), unsafe_allow_html=True)
+
+        st.markdown("<div class='sec-title'>◤ PRICE TELEMETRY</div>", unsafe_allow_html=True)
+        st.plotly_chart(price_chart(data), use_container_width=True,
+                        config={"displayModeBar": False})
+
+        st.markdown("<div class='sec-title'>◤ EVENT TIMELINE</div>", unsafe_allow_html=True)
+        st.markdown(timeline_html(data.get("timeline", [])), unsafe_allow_html=True)
+
+    with right:
+        st.markdown("<div class='sec-title'>◤ CONFIDENCE</div>", unsafe_allow_html=True)
+        st.plotly_chart(confidence_gauge(action, an.get("confidence", 0)),
+                        use_container_width=True, config={"displayModeBar": False})
         st.markdown(
-            f"""<div style="background:#f8f9fa;padding:16px;border-radius:10px;margin-bottom:16px;">
-            <h2 style="margin:0">{data['company_name']} ({data['ticker']})</h2>
-            </div>""",
+            f"<div class='mini-metric'>SIGNAL AGREEMENT "
+            f"<b>{an.get('agreement', 0)}%</b> · COMPOSITE "
+            f"<b>{an.get('composite', 0):+.2f}</b></div>",
             unsafe_allow_html=True,
         )
 
-        col_main, col_side = st.columns([2, 1])
+        st.markdown("<div class='sec-title'>◤ PROBABILITY</div>", unsafe_allow_html=True)
+        st.markdown(probability_bars_html(an.get("probabilities", {})),
+                    unsafe_allow_html=True)
 
-        with col_main:
-            # Company info
-            if "company_info" in data:
-                ci = data["company_info"]
-                info_cols = st.columns(2)
-                with info_cols[0]:
-                    st.write(f"**{t['sector']}** {ci.get('sector', 'N/A')}")
-                    st.write(f"**{t['industry']}** {ci.get('industry', 'N/A')}")
-                    st.write(f"**{t['country']}** {ci.get('country', 'N/A')}")
-                with info_cols[1]:
-                    emp = ci.get("employees", 0)
-                    st.write(f"**{t['employees']}** {emp:,}" if emp else f"**{t['employees']}** N/A")
-                    if ci.get("website"):
-                        short = ci["website"].replace("https://", "")
-                        st.write(f"**{t['website']}** [{short}]({ci['website']})")
+        if data.get("forecast"):
+            st.markdown("<div class='sec-title'>◤ FORECAST · ~4 WEEKS</div>",
+                        unsafe_allow_html=True)
+            st.markdown(forecast_card_html(data["forecast"], data.get("current_price")),
+                        unsafe_allow_html=True)
 
-            # Price metrics
-            st.markdown("---")
-            p1, p2, p3 = st.columns(3)
-            p1.metric(t["current_price"], f"${current_price:.2f}")
+    # Verdict narrative.
+    st.markdown("<div class='sec-title'>◤ ANALYST BRIEF</div>", unsafe_allow_html=True)
+    st.markdown(
+        f"<div class='cyber-card brief'><p>{an['summary']}</p>"
+        f"<p class='brief-reason'>{an['reasoning']}</p></div>",
+        unsafe_allow_html=True,
+    )
 
-            change_val = data["price_change"] or 0
-            change_pct = data["price_change_pct"] or 0
-            delta_color = "inverse" if change_val < 0 else "normal"
-            p2.metric(t["price_change"], f"{change_val:+.2f} ({change_pct:+.2f}%)", delta_color=delta_color)
+    # News feed.
+    st.markdown("<div class='sec-title'>◤ LIVE NEWS FEED</div>", unsafe_allow_html=True)
+    st.markdown(news_feed_html(data.get("news", [])), unsafe_allow_html=True)
 
-            sentiment = data["analysis"]["sentiment"]
-            s_color = {"Positive": "green", "Negative": "red"}.get(sentiment, "orange")
-            p3.markdown(f"**{t['sentiment']}**")
-            p3.markdown(f"<h3 style='color:{s_color};margin:0'>{sentiment}</h3>", unsafe_allow_html=True)
+    # Company profile.
+    if ci.get("description"):
+        with st.expander("▸ COMPANY DOSSIER"):
+            meta = " · ".join(
+                filter(None, [
+                    ci.get("sector"), ci.get("industry"), ci.get("country"),
+                    f"{ci.get('employees'):,} employees" if ci.get("employees") else "",
+                ])
+            )
+            st.markdown(f"**{meta}**")
+            st.write(ci["description"])
+            if ci.get("website"):
+                st.markdown(f"[{ci['website']}]({ci['website']})")
 
-            # Technical indicators
-            techs = data.get("technicals", {})
-            if techs:
-                st.markdown("---")
-                st.subheader(t["technicals"])
-                tc = st.columns(len(techs))
-                rsi = techs.get("rsi")
-                sma20 = techs.get("sma20")
-                sma50 = techs.get("sma50")
-                idx = 0
-                if rsi is not None:
-                    rsi_color = "red" if rsi > 70 else ("green" if rsi < 30 else "gray")
-                    tc[idx].metric(t["rsi"], f"{rsi:.1f}", delta=("Overbought" if rsi > 70 else "Oversold" if rsi < 30 else "Neutral"), delta_color="inverse" if rsi > 70 else ("normal" if rsi < 30 else "off"))
-                    idx += 1
-                if sma20 is not None:
-                    tc[idx].metric(t["sma20"], f"${sma20:.2f}")
-                    idx += 1
-                if sma50 is not None:
-                    tc[idx].metric(t["sma50"], f"${sma50:.2f}")
 
-            # Company description
-            if data.get("company_info", {}).get("description"):
-                with st.expander(t["company_description"]):
-                    st.write(data["company_info"]["description"])
-
-            # Chart
-            st.markdown("---")
-            st.subheader(t["price_trend"])
-            chart_color = "green" if (data["price_change"] or 0) >= 0 else "red"
-            fig = build_price_chart(data, chart_color)
-            st.plotly_chart(fig, use_container_width=True)
-
-        with col_side:
-            # AI analysis
-            rec = data["analysis"]["recommendation"]
-            rec_color = {"Buy": "green", "Sell": "red"}.get(rec, "orange")
-            st.subheader(t["ai_analysis"])
-            st.markdown(f"### {t['recommendation']} <span style='color:{rec_color}'>{rec}</span>", unsafe_allow_html=True)
-            st.markdown(f"**{t['summary']}**")
-            st.write(data["analysis"]["summary"])
-            st.markdown(f"**{t['reasoning']}**")
-            st.write(data["analysis"]["reasoning"])
-
-            st.markdown("---")
-            # News
-            st.subheader(t["recent_news"])
-            if not data.get("news"):
-                st.info(t["no_news"])
-            for article in data.get("news", []):
-                st.markdown(f"**{article['title']}**")
-                pub = (article.get("publishedAt") or "")[:10]
-                src = (article.get("source") or {}).get("name", "")
-                if pub or src:
-                    st.markdown(f"*{pub}{' — ' + src if src else ''}*")
-                if article.get("description"):
-                    st.write(article["description"])
-                if article.get("url") and article["url"] != "#":
-                    st.markdown(f"[{t['read_more']}]({article['url']})")
-                st.markdown("---")
-
-    except Exception as exc:
-        st.error(f"Error displaying data: {exc}")
+if st.session_state.submitted and st.session_state.ticker.strip():
+    ticker = st.session_state.ticker.strip().upper()
+    data = run_scan(ticker)
+    try:
+        if not data or "analysis" not in data:
+            st.error("Signal lost — no analysis returned for this ticker.")
+        else:
+            render_dashboard(data)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Render fault: {exc}")
         st.json(data)
 
 elif st.session_state.submitted:
-    st.warning(t["please_enter"])
+    st.warning("⚠ No target specified. Enter a ticker symbol to begin the scan.")
 else:
-    st.markdown(f"""
-## {t["how_it_works"]}
+    st.markdown(
+        """
+<div class='cyber-card landing'>
+  <div class='landing-title'>▚ SYSTEM STANDBY</div>
+  <p>This terminal scrapes <b>live market data</b>, <b>real investment headlines</b>,
+  and <b>upcoming corporate events</b>, then runs a multi-factor intelligence engine to
+  produce a transparent, data-grounded recommendation.</p>
+  <div class='landing-grid'>
+    <div><span>01</span>Enter a ticker and hit <b>SCAN</b></div>
+    <div><span>02</span>Live prices, news &amp; earnings feeds are harvested</div>
+    <div><span>03</span>RSI · MACD · MA-Cross · Momentum · Sentiment are scored</div>
+    <div><span>04</span>You receive a rating, confidence % and Buy/Hold/Sell odds</div>
+  </div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
 
-{t["step1"]}
-
-{t["step2"]}
-
-{t["step3"]}
-
-{t["step4"]}
-
-*{t["powered_by"]}*
-""")
-    st.info(t["disclaimer"])
-
-st.markdown("---")
-st.markdown(t["footer"])
-
-st.markdown("""
-<style>
-    .stApp { max-width: 1200px; margin: 0 auto; }
-    h1, h2, h3, h4 { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-    .stMetric { background-color: #f5f5f5; padding: 10px; border-radius: 5px; }
-    .stButton>button { background-color: #007bff; color: white; border-radius: 5px !important; }
-    .stButton>button:hover { background-color: #0069d9; color: white; }
-</style>
-""", unsafe_allow_html=True)
+st.markdown(
+    "<div class='disclaimer'>◈ All percentages are model-derived from real market data "
+    "and are provided for informational purposes only — <b>not financial advice</b>. "
+    "Markets carry risk; always do your own research.</div>",
+    unsafe_allow_html=True,
+)
