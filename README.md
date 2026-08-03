@@ -1,13 +1,13 @@
-# AI Stock Analyst — Cyber Intelligence Terminal
+# AI Stock Analyst — Equity Intelligence Terminal
 
-A dark, neon **"cyber terminal"** for equity research. Enter a ticker and the
+A dense, restrained **research terminal** for equities. Enter a ticker and the
 system scrapes **live market data**, **real investment headlines**, and
 **upcoming corporate events**, then runs a transparent multi-factor intelligence
 engine that outputs a rating, a **confidence percentage**, and a **Buy / Hold /
 Sell probability distribution** — every number derived from real data, nothing
 random.
 
-![Cyber terminal dashboard](docs/dashboard.png)
+![Terminal dashboard](docs/dashboard.png)
 
 ## What it does
 
@@ -27,9 +27,10 @@ random.
   - a **confidence %** and **signal-agreement %**,
   - a **Buy/Hold/Sell probability distribution** (softmax over signal affinities),
   - a short-term **price forecast** with a 1σ confidence band.
-- **Cyber-terminal UI** — animated grid background, a live "scraping" scan
-  animation, a confidence gauge, probability bars, a color-coded signal matrix,
-  an event timeline, a neon price chart, and a live news feed. English UI.
+- **Terminal UI** — a restrained, Bloomberg-grade dark interface (Inter +
+  IBM Plex Mono, hairline borders, tabular figures, one accent colour): a live
+  scan log, a confidence ring, a stacked Buy/Hold/Sell bar, a color-coded signal
+  matrix, an event timeline, a price chart, and a live news feed. English UI.
 - **Optional GPT narrative** — if an OpenAI key is present the analyst brief is
   written by `gpt-4o-mini`; otherwise a built-in data-driven writer produces the
   same brief from the computed signals.
@@ -44,7 +45,7 @@ app/models/
   intelligence.py     # signals, scoring, probabilities, forecast, timeline
   stock_analyzer.py   # orchestration + narrative (GPT or local writer)
 app/api/stock_routes.py  # Flask POST /api/stock/analyze
-ui_theme.py           # cyber CSS + HTML component builders
+ui_theme.py           # design system CSS + HTML component builders
 streamlit_app.py      # the terminal UI (works with OR without the Flask API)
 ```
 

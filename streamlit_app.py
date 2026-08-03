@@ -1,11 +1,11 @@
 """
-AI Stock Analyst — Cyber Intelligence Terminal.
+AI Stock Analyst — equity intelligence terminal (Streamlit front-end).
 
-A dark, neon "hacker terminal" front-end that scans live market data sources,
-runs the quantitative intelligence engine, and renders a full recommendation
-dashboard: confidence gauge, Buy/Hold/Sell probabilities, a signal matrix,
-a short-term forecast, an event timeline (past + upcoming), and a live news
-feed. English UI. All figures are model-derived from real data.
+Enter a ticker; the app fetches live prices, news flow and corporate events,
+runs the quantitative engine, and renders a dense research dashboard: rating and
+confidence, a Buy/Hold/Sell probability split, a signal matrix, a short-term
+forecast, an event timeline, a price chart and a live news feed. English UI;
+every figure is model-derived from real data. Works with or without the API.
 """
 
 import os
@@ -21,10 +21,12 @@ from plotly.subplots import make_subplots
 
 from ui_theme import (
     CYBER_CSS,
+    DIR_COLOR,
+    confidence_ring_html,
     forecast_card_html,
     header_html,
     news_feed_html,
-    probability_bars_html,
+    probability_bar_html,
     rating_banner_html,
     scan_terminal_html,
     signal_matrix_html,
@@ -34,15 +36,13 @@ from ui_theme import (
 load_dotenv()
 
 st.set_page_config(
-    page_title="AI Stock Analyst // Cyber Terminal",
-    page_icon="🛰️",
+    page_title="AI Stock Analyst — Terminal",
+    page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 API_URL = os.environ.get("API_URL", "http://localhost:5001/api/stock/analyze")
-
-NEON = {"Buy": "#00ff9c", "Hold": "#ffcf3f", "Sell": "#ff3b6b"}
 
 st.markdown(CYBER_CSS, unsafe_allow_html=True)
 
@@ -52,7 +52,6 @@ st.markdown(CYBER_CSS, unsafe_allow_html=True)
 # ---------------------------------------------------------------------------
 
 def fetch_analysis(ticker: str) -> dict:
-    """Try the Flask API; fall back to running the analyzer in-process."""
     try:
         resp = requests.post(
             API_URL, json={"ticker": ticker},
@@ -63,7 +62,6 @@ def fetch_analysis(ticker: str) -> dict:
     except requests.exceptions.RequestException:
         pass
 
-    # In-process fallback so the terminal works without the API server.
     from app.models.stock_analyzer import StockAnalyzer
 
     analyzer = StockAnalyzer(
@@ -75,71 +73,37 @@ def fetch_analysis(ticker: str) -> dict:
 
 
 SCAN_STEPS = [
-    ("[ OK ]", "Establishing encrypted uplink to global market grid"),
-    ("[SCAN]", "Pulling price ticks .............. Yahoo Finance v8 chart feed"),
-    ("[SCAN]", "Harvesting investment headlines .. Google News + Yahoo RSS"),
-    ("[SCAN]", "Querying corporate event calendar  earnings / dividend windows"),
-    ("[CALC]", "Signal engine .................... RSI · MACD · MA-Cross · Momentum"),
-    ("[CALC]", "Sentiment core ................... NLP headline classification"),
-    ("[CALC]", "Probability solver ............... Buy / Hold / Sell distribution"),
-    ("[DONE]", "Intelligence report compiled. Rendering dashboard ..."),
+    ("ok", "Connected to market data endpoints"),
+    ("run", "Fetching price history — Yahoo Finance"),
+    ("run", "Scanning news feeds — Google News, Yahoo"),
+    ("run", "Reading corporate calendar — earnings, dividends"),
+    ("run", "Computing signals — RSI, MACD, moving averages, momentum"),
+    ("run", "Classifying headline sentiment"),
+    ("run", "Solving Buy / Hold / Sell probabilities"),
+    ("done", "Report ready"),
 ]
 
 
 def run_scan(ticker: str) -> dict:
-    """Play the scanning animation while the real fetch runs."""
     placeholder = st.empty()
     lines: list[tuple[str, str]] = []
     data: dict = {}
-    for i, (tag, msg) in enumerate(SCAN_STEPS):
-        lines.append((tag, msg.replace("....", "...." )))
+    for i, step in enumerate(SCAN_STEPS):
+        lines.append(step)
         placeholder.markdown(scan_terminal_html(ticker, lines), unsafe_allow_html=True)
-        # Kick off the real network fetch on the first data step.
         if i == 1 and not data:
             data = fetch_analysis(ticker)
-        time.sleep(0.28)
+        time.sleep(0.26)
     if not data:
         data = fetch_analysis(ticker)
-    time.sleep(0.2)
+    time.sleep(0.15)
     placeholder.empty()
     return data
 
 
 # ---------------------------------------------------------------------------
-# Charts
+# Price chart
 # ---------------------------------------------------------------------------
-
-def confidence_gauge(action: str, confidence: int) -> go.Figure:
-    color = NEON.get(action, "#00e5ff")
-    fig = go.Figure(
-        go.Indicator(
-            mode="gauge+number",
-            value=confidence,
-            number={"suffix": "%", "font": {"color": color, "size": 46,
-                                            "family": "Share Tech Mono, monospace"}},
-            gauge={
-                "axis": {"range": [0, 100], "tickcolor": "#40506a",
-                         "tickfont": {"color": "#6b7a99", "size": 10}},
-                "bar": {"color": color, "thickness": 0.28},
-                "bgcolor": "rgba(0,0,0,0)",
-                "borderwidth": 0,
-                "steps": [
-                    {"range": [0, 40], "color": "rgba(255,255,255,0.03)"},
-                    {"range": [40, 70], "color": "rgba(255,255,255,0.06)"},
-                    {"range": [70, 100], "color": "rgba(255,255,255,0.10)"},
-                ],
-                "threshold": {"line": {"color": color, "width": 3},
-                              "thickness": 0.8, "value": confidence},
-            },
-        )
-    )
-    fig.update_layout(
-        height=230, margin=dict(l=20, r=20, t=30, b=0),
-        paper_bgcolor="rgba(0,0,0,0)",
-        font={"color": color},
-    )
-    return fig
-
 
 def price_chart(data: dict) -> go.Figure:
     price_df = pd.DataFrame(data["price_data"])
@@ -148,51 +112,45 @@ def price_chart(data: dict) -> go.Figure:
     has_vol = not volume_df.empty
 
     up = (data.get("price_change") or 0) >= 0
-    line_color = "#00ff9c" if up else "#ff3b6b"
-    fill = "rgba(0,255,156,0.08)" if up else "rgba(255,59,107,0.08)"
+    line_color = "#2ea043" if up else "#e5484d"
+    fill = "rgba(46,160,67,0.06)" if up else "rgba(229,72,77,0.06)"
 
     fig = make_subplots(
         rows=2 if has_vol else 1, cols=1, shared_xaxes=True,
-        row_heights=[0.76, 0.24] if has_vol else [1.0], vertical_spacing=0.04,
+        row_heights=[0.78, 0.22] if has_vol else [1.0], vertical_spacing=0.03,
     )
-
     fig.add_trace(
-        go.Scatter(
-            x=price_df["date"], y=price_df["close"], mode="lines", name="Price",
-            line=dict(color=line_color, width=2.2), fill="tozeroy", fillcolor=fill,
-        ), row=1, col=1,
+        go.Scatter(x=price_df["date"], y=price_df["close"], mode="lines", name="Price",
+                   line=dict(color=line_color, width=1.8), fill="tozeroy", fillcolor=fill),
+        row=1, col=1,
     )
-
-    for series_key, name, col in (("sma20_series", "SMA-20", "#00e5ff"),
-                                  ("sma50_series", "SMA-50", "#b388ff")):
-        series = data.get(series_key, [])
+    for key, name, col in (("sma20_series", "SMA 20", "#4b93ff"),
+                           ("sma50_series", "SMA 50", "#8b97a7")):
+        series = data.get(key, [])
         if series and len(series) == len(price_df):
             s = pd.Series(series)
             fig.add_trace(
-                go.Scatter(
-                    x=price_df["date"].iloc[s.notna().values], y=s.dropna(),
-                    mode="lines", name=name,
-                    line=dict(color=col, width=1.3, dash="dot"),
-                ), row=1, col=1,
+                go.Scatter(x=price_df["date"].iloc[s.notna().values], y=s.dropna(),
+                           mode="lines", name=name,
+                           line=dict(color=col, width=1.1, dash="dot")),
+                row=1, col=1,
             )
-
     if has_vol:
         volume_df["date"] = pd.to_datetime(volume_df["date"])
         fig.add_trace(
             go.Bar(x=volume_df["date"], y=volume_df["volume"], name="Volume",
-                   marker_color="rgba(0,229,255,0.28)"),
+                   marker_color="rgba(139,151,167,0.16)"),
             row=2, col=1,
         )
-
-    axis = dict(showgrid=True, gridcolor="rgba(120,150,200,0.08)", zeroline=False,
-                color="#6b7a99", tickfont=dict(family="Share Tech Mono", size=10))
+    axis = dict(showgrid=True, gridcolor="rgba(255,255,255,0.035)", zeroline=False,
+                color="#5f6b7a", tickfont=dict(family="IBM Plex Mono", size=10),
+                linecolor="rgba(255,255,255,0.06)")
     fig.update_layout(
-        height=430, margin=dict(l=0, r=0, t=10, b=0),
+        height=400, margin=dict(l=0, r=0, t=6, b=0),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        legend=dict(orientation="h", y=1.08, x=0, font=dict(color="#8a9bbd", size=11)),
-        hovermode="x unified",
-        xaxis=axis, yaxis={**axis, "title": None},
-        xaxis2=axis, yaxis2=axis,
+        legend=dict(orientation="h", y=1.09, x=0, font=dict(color="#9aa5b3", size=11),
+                    bgcolor="rgba(0,0,0,0)"),
+        hovermode="x unified", xaxis=axis, yaxis=axis, xaxis2=axis, yaxis2=axis,
     )
     return fig
 
@@ -201,20 +159,17 @@ def price_chart(data: dict) -> go.Figure:
 # Sidebar
 # ---------------------------------------------------------------------------
 
-for key, default in [("ticker", ""), ("submitted", False), ("watchlist", [])]:
+for key, default in [("ticker", ""), ("submitted", False), ("watchlist", []),
+                     ("last_ticker", ""), ("last_data", None)]:
     st.session_state.setdefault(key, default)
 
 with st.sidebar:
+    st.markdown("<div class='sb-mark'>AI Stock Analyst</div>", unsafe_allow_html=True)
     st.markdown(
-        "<div class='side-brand'>◈ CYBER<span>INTEL</span></div>",
+        f"<div class='sb-clock'>{datetime.now().strftime('%Y-%m-%d · %H:%M')} UTC</div>",
         unsafe_allow_html=True,
     )
-    st.markdown(
-        f"<div class='side-clock'>◷ {datetime.now().strftime('%Y-%m-%d %H:%M')} UTC</div>",
-        unsafe_allow_html=True,
-    )
-
-    st.markdown("<div class='side-label'>▚ TARGET REGISTRY</div>", unsafe_allow_html=True)
+    st.markdown("<div class='sb-label'>Watchlist</div>", unsafe_allow_html=True)
     popular = {"AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA",
                "GOOGL": "Alphabet", "AMZN": "Amazon", "TSLA": "Tesla",
                "META": "Meta", "AMD": "AMD"}
@@ -225,20 +180,20 @@ with st.sidebar:
             st.session_state.submitted = True
 
     if st.session_state.watchlist:
-        st.markdown("<div class='side-label'>▚ SCAN HISTORY</div>", unsafe_allow_html=True)
-        for entry in reversed(st.session_state.watchlist[-8:]):
-            c = NEON.get(entry["recommendation"], "#8a9bbd")
+        st.markdown("<div class='sb-label'>Recent scans</div>", unsafe_allow_html=True)
+        for e in reversed(st.session_state.watchlist[-8:]):
+            c = DIR_COLOR.get(e["recommendation"], "#8b97a7")
             st.markdown(
-                f"<div class='wl-row' style='border-left:3px solid {c}'>"
-                f"<b style='color:{c}'>{entry['ticker']}</b> "
-                f"<span style='color:{c}'>{entry['recommendation']}</span> "
-                f"<span class='wl-price'>${entry['price']:.2f}</span> "
-                f"<span class='wl-conf'>{entry['confidence']}%</span></div>",
+                f"<div class='wl' style='border-left-color:{c}'>"
+                f"<span class='tk'>{e['ticker']}</span>"
+                f"<span class='rc' style='color:{c}'>{e['recommendation']} · {e['confidence']}%</span>"
+                f"<span class='pr'>${e['price']:.2f}</span></div>",
                 unsafe_allow_html=True,
             )
 
     st.markdown(
-        "<div class='side-foot'>Model-derived analytics.<br>Not financial advice.</div>",
+        "<div class='sb-foot'>Model-derived analytics for research only.<br>"
+        "Not investment advice.</div>",
         unsafe_allow_html=True,
     )
 
@@ -247,32 +202,35 @@ with st.sidebar:
 # Header + command input
 # ---------------------------------------------------------------------------
 
-st.markdown(header_html(), unsafe_allow_html=True)
+st.markdown(header_html(datetime.now().strftime("%H:%M UTC")), unsafe_allow_html=True)
 
 with st.form("cmd", clear_on_submit=False):
-    c1, c2 = st.columns([5, 1])
+    c1, c2 = st.columns([6, 1])
     with c1:
         ticker_input = st.text_input(
             "cmd", value=st.session_state.ticker, label_visibility="collapsed",
-            placeholder="root@market:~$  enter ticker  →  AAPL / TSLA / NVDA ...",
+            placeholder="Search a ticker — AAPL, TSLA, NVDA …",
         )
     with c2:
-        go_clicked = st.form_submit_button("▶ SCAN", use_container_width=True)
+        go_clicked = st.form_submit_button("Analyze", use_container_width=True)
     if go_clicked:
         st.session_state.ticker = ticker_input
         st.session_state.submitted = True
 
 
 # ---------------------------------------------------------------------------
-# Main dashboard
+# Dashboard
 # ---------------------------------------------------------------------------
+
+def section(title: str) -> None:
+    st.markdown(f"<div class='sec-title'>{title}</div>", unsafe_allow_html=True)
+
 
 def render_dashboard(data: dict) -> None:
     an = data["analysis"]
     action = an["recommendation"]
     ci = data.get("company_info", {})
 
-    # Persist to scan history.
     entry = {
         "ticker": data["ticker"], "recommendation": action,
         "price": data.get("current_price") or 0, "confidence": an.get("confidence", 0),
@@ -296,58 +254,46 @@ def render_dashboard(data: dict) -> None:
     left, right = st.columns([2, 1], gap="large")
 
     with left:
-        st.markdown("<div class='sec-title'>◤ SIGNAL MATRIX</div>", unsafe_allow_html=True)
+        section("Signal matrix")
         st.markdown(signal_matrix_html(data.get("signals", [])), unsafe_allow_html=True)
 
-        st.markdown("<div class='sec-title'>◤ PRICE TELEMETRY</div>", unsafe_allow_html=True)
+        section("Price &amp; volume")
         st.plotly_chart(price_chart(data), use_container_width=True,
                         config={"displayModeBar": False})
 
-        st.markdown("<div class='sec-title'>◤ EVENT TIMELINE</div>", unsafe_allow_html=True)
+        section("Event timeline")
         st.markdown(timeline_html(data.get("timeline", [])), unsafe_allow_html=True)
 
     with right:
-        st.markdown("<div class='sec-title'>◤ CONFIDENCE</div>", unsafe_allow_html=True)
-        st.plotly_chart(confidence_gauge(action, an.get("confidence", 0)),
-                        use_container_width=True, config={"displayModeBar": False})
+        section("Confidence")
         st.markdown(
-            f"<div class='mini-metric'>SIGNAL AGREEMENT "
-            f"<b>{an.get('agreement', 0)}%</b> · COMPOSITE "
-            f"<b>{an.get('composite', 0):+.2f}</b></div>",
+            confidence_ring_html(action, an.get("confidence", 0),
+                                 an.get("agreement", 0), an.get("composite", 0)),
             unsafe_allow_html=True,
         )
-
-        st.markdown("<div class='sec-title'>◤ PROBABILITY</div>", unsafe_allow_html=True)
-        st.markdown(probability_bars_html(an.get("probabilities", {})),
-                    unsafe_allow_html=True)
+        section("Recommendation odds")
+        st.markdown(probability_bar_html(an.get("probabilities", {})), unsafe_allow_html=True)
 
         if data.get("forecast"):
-            st.markdown("<div class='sec-title'>◤ FORECAST · ~4 WEEKS</div>",
-                        unsafe_allow_html=True)
+            section("Forecast")
             st.markdown(forecast_card_html(data["forecast"], data.get("current_price")),
                         unsafe_allow_html=True)
 
-    # Verdict narrative.
-    st.markdown("<div class='sec-title'>◤ ANALYST BRIEF</div>", unsafe_allow_html=True)
+    section("Analyst brief")
     st.markdown(
-        f"<div class='cyber-card brief'><p>{an['summary']}</p>"
-        f"<p class='brief-reason'>{an['reasoning']}</p></div>",
+        f"<div class='card brief'><p>{an['summary']}</p><p class='r'>{an['reasoning']}</p></div>",
         unsafe_allow_html=True,
     )
 
-    # News feed.
-    st.markdown("<div class='sec-title'>◤ LIVE NEWS FEED</div>", unsafe_allow_html=True)
+    section("News flow")
     st.markdown(news_feed_html(data.get("news", [])), unsafe_allow_html=True)
 
-    # Company profile.
     if ci.get("description"):
-        with st.expander("▸ COMPANY DOSSIER"):
-            meta = " · ".join(
-                filter(None, [
-                    ci.get("sector"), ci.get("industry"), ci.get("country"),
-                    f"{ci.get('employees'):,} employees" if ci.get("employees") else "",
-                ])
-            )
+        with st.expander("Company overview"):
+            meta = " · ".join(filter(None, [
+                ci.get("sector"), ci.get("industry"), ci.get("country"),
+                f"{ci.get('employees'):,} employees" if ci.get("employees") else "",
+            ]))
             st.markdown(f"**{meta}**")
             st.write(ci["description"])
             if ci.get("website"):
@@ -356,31 +302,37 @@ def render_dashboard(data: dict) -> None:
 
 if st.session_state.submitted and st.session_state.ticker.strip():
     ticker = st.session_state.ticker.strip().upper()
-    data = run_scan(ticker)
+    # Only scan when the ticker changes; reuse the cached result on reruns
+    # (widget clicks, scrolling) so we don't re-scrape needlessly.
+    if ticker != st.session_state.last_ticker or st.session_state.last_data is None:
+        data = run_scan(ticker)
+        st.session_state.last_ticker = ticker
+        st.session_state.last_data = data
+    else:
+        data = st.session_state.last_data
     try:
         if not data or "analysis" not in data:
-            st.error("Signal lost — no analysis returned for this ticker.")
+            st.error("No analysis returned for this ticker.")
         else:
             render_dashboard(data)
     except Exception as exc:  # noqa: BLE001
-        st.error(f"Render fault: {exc}")
+        st.error(f"Render error: {exc}")
         st.json(data)
 
 elif st.session_state.submitted:
-    st.warning("⚠ No target specified. Enter a ticker symbol to begin the scan.")
+    st.warning("Enter a ticker symbol to run an analysis.")
 else:
     st.markdown(
         """
-<div class='cyber-card landing'>
-  <div class='landing-title'>▚ SYSTEM STANDBY</div>
-  <p>This terminal scrapes <b>live market data</b>, <b>real investment headlines</b>,
-  and <b>upcoming corporate events</b>, then runs a multi-factor intelligence engine to
-  produce a transparent, data-grounded recommendation.</p>
-  <div class='landing-grid'>
-    <div><span>01</span>Enter a ticker and hit <b>SCAN</b></div>
-    <div><span>02</span>Live prices, news &amp; earnings feeds are harvested</div>
-    <div><span>03</span>RSI · MACD · MA-Cross · Momentum · Sentiment are scored</div>
-    <div><span>04</span>You receive a rating, confidence % and Buy/Hold/Sell odds</div>
+<div class='card landing'>
+  <p>Enter a ticker to pull <b>live prices</b>, <b>real news flow</b> and
+  <b>upcoming corporate events</b>, then score them through a transparent
+  multi-factor engine into a rating, a confidence level and Buy/Hold/Sell odds.</p>
+  <div class='lgrid'>
+    <div><div class='n'>01</div>Search a ticker and run the analysis</div>
+    <div><div class='n'>02</div>Live prices, headlines and earnings dates are pulled</div>
+    <div><div class='n'>03</div>RSI, MACD, moving averages, momentum and sentiment are scored</div>
+    <div><div class='n'>04</div>You get a rating, confidence and probability split</div>
   </div>
 </div>
 """,
@@ -388,8 +340,8 @@ else:
     )
 
 st.markdown(
-    "<div class='disclaimer'>◈ All percentages are model-derived from real market data "
-    "and are provided for informational purposes only — <b>not financial advice</b>. "
-    "Markets carry risk; always do your own research.</div>",
+    "<div class='disclaimer'>All figures are model-derived from real market data and are "
+    "for informational purposes only — not investment advice. Markets carry risk; "
+    "always do your own research.</div>",
     unsafe_allow_html=True,
 )
