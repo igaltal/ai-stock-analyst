@@ -237,5 +237,79 @@ class TestPillarsAndThesis(unittest.TestCase):
         self.assertIn(thesis["risk"]["label"], ("Low", "Moderate", "High", "Very High"))
 
 
+class TestClaudeReasoner(unittest.TestCase):
+    def _ctx(self):
+        return {
+            "ticker": "NVDA", "company_name": "NVIDIA Corporation", "current_price": 140.8,
+            "recommendation": {"recommendation": "Sell", "action": "Sell", "confidence": 44,
+                               "composite": -0.22, "pillars": [{"name": "Trend", "score": -0.1}]},
+            "risk": {"sharpe": -0.63, "beta": 2.44}, "monte_carlo": {"prob_up": 41},
+            "analyst": {"target_mean": 180, "upside_pct": 28}, "market_context": {"regime": "Risk-Off"},
+            "thesis": {"bull": ["upside"], "bear": ["drawdown"], "risk": {"label": "Very High"}},
+            "sentiment_label": "Neutral",
+        }
+
+    def test_disabled_without_key(self):
+        import os
+        from app.models.claude_reasoner import ClaudeReasoner
+        saved = {k: os.environ.pop(k, None) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+        try:
+            self.assertIsNone(ClaudeReasoner().reason(self._ctx()))
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_extract_json(self):
+        from app.models.claude_reasoner import ClaudeReasoner
+        self.assertIsNone(ClaudeReasoner._extract_json("no json here"))
+        self.assertEqual(ClaudeReasoner._extract_json('prefix {"a": 1} suffix')["a"], 1)
+
+    def test_parses_stubbed_response(self):
+        from app.models.claude_reasoner import ClaudeReasoner
+
+        class _Block:
+            type = "text"
+            text = '{"stance":"Cautious","verdict":"Avoid.","narrative":"Risk too high."}'
+
+        class _Resp:
+            stop_reason = "end_turn"; model = "claude-opus-5-6"; content = [_Block()]
+
+        class _Client:
+            class messages:
+                @staticmethod
+                def create(**_):
+                    return _Resp()
+
+            def with_options(self, **_):
+                return self
+
+        r = ClaudeReasoner()
+        r._client = _Client()
+        out = r.reason(self._ctx())
+        self.assertEqual(out["stance"], "Cautious")
+        self.assertEqual(out["verdict"], "Avoid.")
+        self.assertEqual(out["model"], "claude-opus-5-6")
+
+    def test_refusal_returns_none(self):
+        from app.models.claude_reasoner import ClaudeReasoner
+
+        class _Resp:
+            stop_reason = "refusal"; model = "claude-opus-5-6"; content = []
+
+        class _Client:
+            class messages:
+                @staticmethod
+                def create(**_):
+                    return _Resp()
+
+            def with_options(self, **_):
+                return self
+
+        r = ClaudeReasoner()
+        r._client = _Client()
+        self.assertIsNone(r.reason(self._ctx()))
+
+
 if __name__ == "__main__":
     unittest.main()

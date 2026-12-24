@@ -23,6 +23,7 @@ from ui_theme import (
     CYBER_CSS,
     DIR_COLOR,
     analyst_panel_html,
+    claude_thesis_html,
     confidence_ring_html,
     context_bar_html,
     forecast_card_html,
@@ -323,8 +324,10 @@ def render_dashboard(data: dict) -> None:
         with mcr:
             st.markdown(monte_carlo_stats_html(mc), unsafe_allow_html=True)
 
-    # --- Row 3: Bull / Bear thesis ---
+    # --- Row 3: Investment thesis (Claude reasoning + bull/bear) ---
     section("Investment thesis")
+    if thesis.get("claude"):
+        st.markdown(claude_thesis_html(thesis["claude"]), unsafe_allow_html=True)
     st.markdown(thesis_html(thesis), unsafe_allow_html=True)
 
     # --- Row 4: Risk + Analyst / Fundamentals ---

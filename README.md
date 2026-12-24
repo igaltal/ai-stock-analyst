@@ -41,6 +41,11 @@ random.
   margins, growth, ROE and more from Yahoo.
 - **Market context** — SPY risk-on/off regime and the stock's relative strength
   vs SPY over 1 and 3 months.
+- **Claude reasoning layer** (optional) — with an `ANTHROPIC_API_KEY`, Claude
+  (`claude-opus-5-6` by default) reads the computed metrics and writes a
+  reasoned verdict that weighs bull vs bear, judges risk/reward, and says what
+  would change the view — grounded strictly in the numbers, never invented. It
+  degrades silently to the deterministic thesis when no key is set.
 - **Terminal UI** — a restrained, Bloomberg-grade dark interface (Inter +
   IBM Plex Mono, hairline borders, tabular figures, one accent colour): a live
   scan log, factor-pillar bars, a confidence ring, a stacked Buy/Hold/Sell bar,
@@ -58,6 +63,7 @@ app/models/
   yahoo_client.py     # low-level Yahoo JSON client (prices, profile, calendar, fundamentals)
   news_scraper.py     # RSS news scraping + headline sentiment tagging
   quant.py            # risk analytics, Monte Carlo, beta vs SPY, advanced TA
+  claude_reasoner.py  # optional Claude reasoning layer for the thesis
   data_sources.py     # FinancialDataManager: fans across sources, TTL caching
   intelligence.py     # pillars, scoring, probabilities, thesis, forecast, timeline
   stock_analyzer.py   # orchestration + narrative (GPT or local writer)

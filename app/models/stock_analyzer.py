@@ -15,6 +15,7 @@ import pandas as pd
 
 from app.models import intelligence as intel
 from app.models import quant
+from app.models.claude_reasoner import ClaudeReasoner
 from app.models.data_sources import FinancialDataManager
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ class StockAnalyzer:
             news_api_key=news_api_key,
             alpha_vantage_api_key=alpha_vantage_api_key,
         )
+        # Optional Claude-powered reasoning layer for the thesis (needs ANTHROPIC_API_KEY).
+        self.reasoner = ClaudeReasoner()
 
     # ------------------------------------------------------------------
     # Main entry point
@@ -86,6 +89,16 @@ class StockAnalyzer:
         thesis = intel.build_thesis(
             tech, risk, monte, market_ctx, analyst, sent_label, recommendation["pillars"]
         )
+
+        # Optional Claude reasoning layer: a synthesised verdict over the metrics.
+        claude_view = self.reasoner.reason({
+            "ticker": ticker, "company_name": company_name, "current_price": current_price,
+            "recommendation": recommendation, "risk": risk, "monte_carlo": monte,
+            "analyst": analyst, "thesis": thesis, "market_context": market_ctx,
+            "sentiment_label": sent_label,
+        })
+        if claude_view:
+            thesis["claude"] = claude_view
 
         narrative = self._narrative(
             ticker, company_name, recommendation, signals, forecast, sent_label,

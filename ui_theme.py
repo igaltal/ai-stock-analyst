@@ -260,6 +260,18 @@ CYBER_CSS = """
 .thesis .col.bear li::before{content:'−'; color:var(--down);}
 .thesis .empty{color:var(--txt-3); font-size:.8rem; font-style:italic;}
 
+/* ---- Claude reasoning layer ---- */
+.claude-card{background:var(--panel); border:1px solid var(--line); border-left:2px solid var(--accent);
+  border-radius:8px; padding:15px 18px; margin-bottom:14px;}
+.claude-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:9px;}
+.claude-tag{font-size:.66rem; letter-spacing:.12em; text-transform:uppercase; color:var(--accent);
+  display:flex; align-items:center; gap:7px;}
+.claude-tag .model{color:var(--txt-3); letter-spacing:.04em;}
+.claude-stance{font-size:.68rem; letter-spacing:.06em; text-transform:uppercase; padding:3px 10px;
+  border-radius:20px; border:1px solid currentColor;}
+.claude-verdict{font-size:.98rem; color:var(--txt); font-weight:500; line-height:1.45;}
+.claude-narr{font-size:.86rem; color:var(--txt-2); line-height:1.6; margin-top:9px;}
+
 .disclaimer{margin-top:2.6rem; padding-top:1rem; border-top:1px solid var(--line);
   color:var(--txt-3); font-size:.74rem; line-height:1.55;}
 
@@ -645,4 +657,22 @@ def thesis_html(thesis: dict) -> str:
 <div class='thesis'>
   <div class='col bull'><h4 class='bullh'>▲ Bull case</h4><ul>{bull_items}</ul></div>
   <div class='col bear'><h4 class='bearh'>▼ Bear case</h4><ul>{bear_items}</ul></div>
+</div>"""
+
+
+def claude_thesis_html(claude: dict) -> str:
+    """Render the Claude-reasoned thesis block (shown above the bull/bear columns)."""
+    if not claude or not claude.get("verdict"):
+        return ""
+    stance = claude.get("stance", "Balanced")
+    scol = {"Constructive": UP, "Cautious": DOWN, "Balanced": ACCENT}.get(stance, ACCENT)
+    model = _esc(claude.get("model", ""))
+    return f"""
+<div class='claude-card'>
+  <div class='claude-head'>
+    <span class='claude-tag'>✦ Reasoned by Claude<span class='model'>{model}</span></span>
+    <span class='claude-stance' style='color:{scol}'>{_esc(stance)}</span>
+  </div>
+  <div class='claude-verdict'>{_esc(claude['verdict'])}</div>
+  <div class='claude-narr'>{_esc(claude.get('narrative', ''))}</div>
 </div>"""
