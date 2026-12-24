@@ -197,6 +197,69 @@ CYBER_CSS = """
 .scan .cur{display:inline-block; width:7px; height:13px; background:var(--txt-2);
   margin-left:2px; vertical-align:middle; animation:pulse 1s steps(2) infinite;}
 
+/* ---- context bar (regime / risk / data) ---- */
+.ctxbar{display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 2px;}
+.chip{display:inline-flex; align-items:center; gap:7px; font-size:.74rem;
+  border:1px solid var(--line); border-radius:6px; padding:6px 11px; color:var(--txt-2);
+  background:var(--panel);}
+.chip b{color:var(--txt); font-family:var(--mono);}
+.chip .dot{width:7px; height:7px; border-radius:50%;}
+
+/* ---- pillar breakdown ---- */
+.pil{display:flex; align-items:center; gap:12px; padding:9px 2px; border-bottom:1px solid var(--line);}
+.pil:last-child{border-bottom:none;}
+.pil-name{width:150px; font-size:.84rem; color:var(--txt);}
+.pil-name small{display:block; color:var(--txt-3); font-size:.66rem; letter-spacing:.04em;}
+.pil-bar{flex:1; position:relative; height:6px; background:var(--line-2); border-radius:3px;}
+.pil-bar .mid{position:absolute; left:50%; top:-3px; bottom:-3px; width:1px; background:var(--line-2);}
+.pil-bar .fill{position:absolute; top:0; bottom:0; border-radius:3px;}
+.pil-score{width:48px; text-align:right; font-family:var(--mono); font-size:.82rem;}
+
+/* ---- metric tiles (risk / fundamentals) ---- */
+.tiles{display:grid; grid-template-columns:repeat(3,1fr); gap:1px; background:var(--line);
+  border:1px solid var(--line); border-radius:8px; overflow:hidden;}
+.tiles.two{grid-template-columns:repeat(2,1fr);}
+.tile{background:var(--panel); padding:11px 13px;}
+.tile .k{font-size:.66rem; letter-spacing:.08em; text-transform:uppercase; color:var(--txt-3);}
+.tile .v{font-family:var(--mono); font-size:1.05rem; color:var(--txt); margin-top:3px;
+  font-variant-numeric:tabular-nums;}
+
+/* ---- monte carlo stats ---- */
+.mc-top{display:flex; align-items:baseline; gap:10px;}
+.mc-prob{font-family:var(--mono); font-size:2rem; font-weight:600;}
+.mc-sub{color:var(--txt-3); font-size:.72rem; text-transform:uppercase; letter-spacing:.08em;}
+.mc-rows{margin-top:10px; font-size:.8rem;}
+.mc-rows div{display:flex; justify-content:space-between; padding:4px 0; color:var(--txt-2);}
+.mc-rows b{font-family:var(--mono); color:var(--txt);}
+
+/* ---- analyst consensus ---- */
+.an-target{display:flex; align-items:baseline; justify-content:space-between;}
+.an-target .t{font-family:var(--mono); font-size:1.6rem; color:var(--txt);}
+.an-up{font-family:var(--mono); font-size:1rem;}
+.an-scale{position:relative; height:4px; background:var(--line-2); border-radius:3px; margin:20px 2px 8px;}
+.an-scale .rngfill{position:absolute; top:0; bottom:0; background:rgba(75,147,255,.25); border-radius:3px;}
+.an-tick{position:absolute; top:-5px; width:2px; height:14px; border-radius:2px;}
+.an-tick.cur{background:var(--txt);}
+.an-tick.tgt{background:var(--accent);}
+.an-lab{position:absolute; top:11px; transform:translateX(-50%); font-family:var(--mono);
+  font-size:.66rem; color:var(--txt-3); white-space:nowrap;}
+.an-meta{display:flex; justify-content:space-between; font-size:.78rem; color:var(--txt-2); margin-top:16px;}
+.an-meta b{color:var(--txt); font-family:var(--mono);}
+
+/* ---- thesis ---- */
+.thesis{display:grid; grid-template-columns:1fr 1fr; gap:14px;}
+.thesis .col{background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px 16px;}
+.thesis h4{font-size:.72rem; letter-spacing:.1em; text-transform:uppercase; margin:0 0 10px;}
+.thesis .bullh{color:var(--up);} .thesis .bearh{color:var(--down);}
+.thesis ul{list-style:none; margin:0; padding:0;}
+.thesis li{font-size:.84rem; color:var(--txt); line-height:1.45; padding:6px 0 6px 18px;
+  position:relative; border-top:1px solid var(--line);}
+.thesis li:first-child{border-top:none;}
+.thesis li::before{position:absolute; left:0; top:6px; font-family:var(--mono);}
+.thesis .col.bull li::before{content:'+'; color:var(--up);}
+.thesis .col.bear li::before{content:'−'; color:var(--down);}
+.thesis .empty{color:var(--txt-3); font-size:.8rem; font-style:italic;}
+
 .disclaimer{margin-top:2.6rem; padding-top:1rem; border-top:1px solid var(--line);
   color:var(--txt-3); font-size:.74rem; line-height:1.55;}
 
@@ -419,3 +482,167 @@ def news_feed_html(news: list[dict]) -> str:
   <div class='nf-body'>{link}<div class='nf-meta'>{meta}</div></div>
 </div>"""
     return f"<div class='card'>{items}</div>"
+
+
+# ---------------------------------------------------------------------------
+# Advanced panels
+# ---------------------------------------------------------------------------
+
+def context_bar_html(market_ctx: dict, risk_label: str, live: bool) -> str:
+    chips = []
+    if market_ctx and market_ctx.get("regime"):
+        regime = market_ctx["regime"]
+        col = UP if "On" in regime else DOWN if "Off" in regime else "#8b97a7"
+        chips.append(f"<span class='chip'><span class='dot' style='background:{col}'></span>"
+                     f"Market <b>{_esc(regime)}</b></span>")
+    if market_ctx and market_ctx.get("rs_3m") is not None:
+        rs = market_ctx["rs_3m"]
+        col = UP if rs >= 0 else DOWN
+        chips.append(f"<span class='chip'>vs SPY 3M <b style='color:{col}'>{rs:+.0f}%</b></span>")
+    if risk_label and risk_label != "Unknown":
+        rc = {"Low": UP, "Moderate": "#8b97a7", "High": FLAT, "Very High": DOWN}.get(risk_label, "#8b97a7")
+        chips.append(f"<span class='chip'><span class='dot' style='background:{rc}'></span>"
+                     f"Risk <b style='color:{rc}'>{_esc(risk_label)}</b></span>")
+    chips.append(f"<span class='chip'><span class='dot' style='background:{UP if live else FLAT}'></span>"
+                 f"{'Live data' if live else 'Simulated data'}</span>")
+    return f"<div class='ctxbar'>{''.join(chips)}</div>"
+
+
+def pillar_breakdown_html(pillars: list[dict]) -> str:
+    if not pillars:
+        return "<div class='card'>No pillar data.</div>"
+    rows = ""
+    for p in pillars:
+        color = VERDICT_COLOR.get(p["verdict"], "#8b97a7")
+        score = max(-1.0, min(1.0, float(p["score"])))
+        half = abs(score) * 50.0
+        side = (f"left:50%; width:{half:.0f}%" if score >= 0 else f"right:50%; width:{half:.0f}%")
+        rows += f"""
+<div class='pil'>
+  <div class='pil-name'>{_esc(p['name'])}<small>weight {p['weight']:.1f}</small></div>
+  <div class='pil-bar'><div class='mid'></div><div class='fill' style="{side}; background:{color}"></div></div>
+  <div class='pil-score' style='color:{color}'>{score:+.2f}</div>
+</div>"""
+    return f"<div class='card'>{rows}</div>"
+
+
+def risk_panel_html(risk: dict) -> str:
+    if not risk:
+        return "<div class='card'>Risk metrics unavailable.</div>"
+
+    def tile(k, v, color=None):
+        style = f" style='color:{color}'" if color else ""
+        return f"<div class='tile'><div class='k'>{k}</div><div class='v'{style}>{v}</div></div>"
+
+    sharpe = risk.get("sharpe", 0)
+    s_col = UP if sharpe >= 1 else DOWN if sharpe < 0 else None
+    tiles = [
+        tile("Ann. Return", f"{risk.get('ann_return', 0):+.0f}%", UP if risk.get('ann_return', 0) >= 0 else DOWN),
+        tile("Volatility", f"{risk.get('ann_volatility', 0):.0f}%"),
+        tile("Sharpe", f"{sharpe:.2f}", s_col),
+        tile("Sortino", f"{risk.get('sortino', 0):.2f}"),
+        tile("Max Drawdown", f"{risk.get('max_drawdown', 0):.0f}%", DOWN),
+        tile("VaR 95%", f"{risk.get('var_95', 0):.1f}%", DOWN),
+    ]
+    if risk.get("beta") is not None:
+        tiles.append(tile("Beta vs SPY", f"{risk['beta']:.2f}"))
+    if risk.get("alpha_annual") is not None:
+        tiles.append(tile("Alpha (ann.)", f"{risk['alpha_annual']:+.0f}%",
+                          UP if risk['alpha_annual'] >= 0 else DOWN))
+    if risk.get("correlation") is not None:
+        tiles.append(tile("Correlation", f"{risk['correlation']:.2f}"))
+    return f"<div class='tiles'>{''.join(tiles)}</div>"
+
+
+def monte_carlo_stats_html(mc: dict) -> str:
+    if not mc:
+        return "<div class='card'>Simulation unavailable.</div>"
+    prob = mc.get("prob_up", 50)
+    col = UP if prob >= 50 else DOWN
+    er = mc.get("expected_return_pct", 0)
+    return f"""
+<div class='card'>
+  <div class='mc-top'><span class='mc-prob' style='color:{col}'>{prob:.0f}%</span>
+    <span class='mc-sub'>probability of gains · ~4 weeks</span></div>
+  <div class='mc-rows'>
+    <div><span>Expected move</span><b style='color:{UP if er >= 0 else DOWN}'>{er:+.1f}%</b></div>
+    <div><span>Median outcome</span><b>${mc.get('p50', 0):,.2f}</b></div>
+    <div><span>5th–95th pct</span><b>${mc.get('p5', 0):,.0f} – ${mc.get('p95', 0):,.0f}</b></div>
+    <div><span>P(gain &gt; 5%)</span><b style='color:{UP}'>{mc.get('prob_gain_5', 0):.0f}%</b></div>
+    <div><span>P(loss &gt; 10%)</span><b style='color:{DOWN}'>{mc.get('prob_loss_10', 0):.0f}%</b></div>
+    <div><span>Simulated paths</span><b>{mc.get('sims', 0):,}</b></div>
+  </div>
+</div>"""
+
+
+def analyst_panel_html(analyst: dict, current_price) -> str:
+    if not analyst or not analyst.get("target_mean"):
+        return ""
+    tgt = analyst["target_mean"]
+    up = analyst.get("upside_pct", 0)
+    col = UP if up >= 0 else DOWN
+    low = analyst.get("target_low") or min(tgt, current_price or tgt)
+    high = analyst.get("target_high") or max(tgt, current_price or tgt)
+    span = (high - low) or 1
+    cur = current_price or tgt
+    cur_pos = max(1, min(99, (cur - low) / span * 100))
+    tgt_pos = max(1, min(99, (tgt - low) / span * 100))
+    lo_pos, hi_pos = min(cur_pos, tgt_pos), max(cur_pos, tgt_pos)
+    rec = analyst.get("rec_key", "")
+    n = analyst.get("n_analysts", 0)
+    return f"""
+<div class='card'>
+  <div class='an-target'><span class='t'>${tgt:,.2f}</span>
+    <span class='an-up' style='color:{col}'>{up:+.1f}%</span></div>
+  <div class='mc-sub'>mean price target</div>
+  <div class='an-scale'>
+    <div class='rngfill' style='left:{lo_pos:.0f}%; width:{hi_pos-lo_pos:.0f}%'></div>
+    <div class='an-tick cur' style='left:{cur_pos:.0f}%'></div>
+    <div class='an-tick tgt' style='left:{tgt_pos:.0f}%'></div>
+    <div class='an-lab' style='left:0'>${low:,.0f}</div>
+    <div class='an-lab' style='left:{cur_pos:.0f}%'>now ${cur:,.0f}</div>
+    <div class='an-lab' style='left:100%'>${high:,.0f}</div>
+  </div>
+  <div class='an-meta'><span>Consensus <b style='color:{col}'>{_esc(rec) or 'n/a'}</b></span>
+    <span><b>{n}</b> analysts</span></div>
+</div>"""
+
+
+def fundamentals_html(fund: dict) -> str:
+    if not fund:
+        return ""
+    def fmt_pct(v): return f"{v * 100:.1f}%" if v is not None else "—"
+    def fmt_cap(v):
+        if not v:
+            return "—"
+        for unit, d in (("T", 1e12), ("B", 1e9), ("M", 1e6)):
+            if v >= d:
+                return f"${v / d:.2f}{unit}"
+        return f"${v:,.0f}"
+    rows = [
+        ("Market Cap", fmt_cap(fund.get("market_cap"))),
+        ("Trailing P/E", f"{fund['trailing_pe']:.1f}" if fund.get("trailing_pe") else "—"),
+        ("Forward P/E", f"{fund['forward_pe']:.1f}" if fund.get("forward_pe") else "—"),
+        ("PEG", f"{fund['peg']:.2f}" if fund.get("peg") else "—"),
+        ("Profit Margin", fmt_pct(fund.get("profit_margins"))),
+        ("Rev. Growth", fmt_pct(fund.get("revenue_growth"))),
+        ("Earnings Growth", fmt_pct(fund.get("earnings_growth"))),
+        ("ROE", fmt_pct(fund.get("roe"))),
+        ("Div. Yield", fmt_pct(fund.get("dividend_yield"))),
+    ]
+    tiles = "".join(
+        f"<div class='tile'><div class='k'>{k}</div><div class='v'>{v}</div></div>" for k, v in rows
+    )
+    return f"<div class='tiles'>{tiles}</div>"
+
+
+def thesis_html(thesis: dict) -> str:
+    bull = thesis.get("bull", []) if thesis else []
+    bear = thesis.get("bear", []) if thesis else []
+    bull_items = "".join(f"<li>{_esc(b)}</li>" for b in bull) or "<div class='empty'>No notable positives detected.</div>"
+    bear_items = "".join(f"<li>{_esc(b)}</li>" for b in bear) or "<div class='empty'>No notable risks detected.</div>"
+    return f"""
+<div class='thesis'>
+  <div class='col bull'><h4 class='bullh'>▲ Bull case</h4><ul>{bull_items}</ul></div>
+  <div class='col bear'><h4 class='bearh'>▼ Bear case</h4><ul>{bear_items}</ul></div>
+</div>"""

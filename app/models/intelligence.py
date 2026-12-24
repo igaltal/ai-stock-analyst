@@ -1,18 +1,18 @@
 """
-Quantitative intelligence engine.
+Quantitative intelligence engine (multi-pillar).
 
-Turns raw price history, news sentiment, and corporate-event data into a
-transparent, reproducible recommendation:
+Turns price history, advanced technicals, risk analytics, news sentiment, and
+(when available) analyst/fundamental data into a transparent, reproducible
+recommendation.
 
-* a weighted **signal matrix** (RSI, MACD, moving-average cross, momentum,
-  trend, volatility, 52-week position, volume, news sentiment),
-* a **confidence percentage** and a **Buy / Hold / Sell probability
-  distribution** derived deterministically from those signals,
-* a short-term **price forecast** with a statistical confidence band, and
-* a merged **timeline** of recent and upcoming market events.
+Signals are organised into **pillars** — Trend, Momentum, Mean-Reversion,
+Volume/Flow, Sentiment and (optionally) Valuation/Analyst — each scored in
+[-1, +1]. A weighted blend of the pillars yields the composite score, which maps
+to a rating, a confidence percentage and a Buy/Hold/Sell probability
+distribution. The engine also derives a risk level and an auto-generated
+bull/bear thesis from the underlying numbers.
 
-Every number is computed from the underlying data — nothing is random — so the
-same inputs always yield the same output.
+Everything is deterministic: the same inputs always produce the same output.
 """
 
 from __future__ import annotations
@@ -23,17 +23,28 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
-# Relative weights of each signal in the composite score.
+from app.models import quant
+
+# Per-signal weights within their pillar.
 SIGNAL_WEIGHTS = {
-    "trend": 1.4,
-    "sma_cross": 1.2,
-    "macd": 1.1,
-    "momentum": 1.1,
-    "rsi": 1.0,
-    "week52": 0.9,
-    "volume": 0.6,
-    "sentiment": 1.6,
+    "trend": 1.3, "sma_cross": 1.1, "sma200": 1.0, "adx": 1.0,
+    "momentum": 1.2, "macd": 1.0, "stoch": 0.8,
+    "rsi": 1.0, "bollinger": 0.9,
+    "volume": 0.7, "obv": 0.8,
+    "sentiment": 1.0,
+    "analyst_target": 1.3, "analyst_rating": 1.1, "valuation": 0.8,
 }
+
+# Pillars: display name, member signal keys, pillar weight in the composite.
+PILLARS = [
+    ("trend", "Trend", ["trend", "sma_cross", "sma200", "adx"], 1.6),
+    ("momentum", "Momentum", ["momentum", "macd", "stoch"], 1.3),
+    ("mean_rev", "Mean-Reversion", ["rsi", "bollinger"], 0.8),
+    ("flow", "Volume / Flow", ["volume", "obv"], 0.6),
+    ("sentiment", "Sentiment", ["sentiment"], 1.1),
+    ("valuation", "Valuation / Analyst", ["analyst_target", "analyst_rating", "valuation"], 1.4),
+]
+_SIGNAL_PILLAR = {sig: key for key, _, sigs, _ in PILLARS for sig in sigs}
 
 
 def _closes(df: pd.DataFrame) -> pd.Series:
@@ -54,12 +65,20 @@ def _softmax(xs: list[float], temp: float = 0.5) -> list[float]:
     return [e / total for e in exps]
 
 
+def _verdict(score: float) -> str:
+    if score > 0.25:
+        return "Bullish"
+    if score < -0.25:
+        return "Bearish"
+    return "Neutral"
+
+
 # ---------------------------------------------------------------------------
-# Technical signals
+# Technical indicators
 # ---------------------------------------------------------------------------
 
 def compute_technicals(df: pd.DataFrame) -> dict:
-    """Compute raw technical indicators (values + full series for charting)."""
+    """Compute the full technical indicator set plus charting series."""
     closes = _closes(df)
     out: dict = {"n": len(closes)}
     if len(closes) < 5:
@@ -67,24 +86,21 @@ def compute_technicals(df: pd.DataFrame) -> dict:
 
     out["last_price"] = round(float(closes.iloc[-1]), 2)
 
-    if len(closes) >= 20:
-        out["sma20"] = round(float(closes.rolling(20).mean().iloc[-1]), 2)
-        out["sma20_series"] = closes.rolling(20).mean().round(2).tolist()
-    if len(closes) >= 50:
-        out["sma50"] = round(float(closes.rolling(50).mean().iloc[-1]), 2)
-        out["sma50_series"] = closes.rolling(50).mean().round(2).tolist()
+    for w in (20, 50, 200):
+        if len(closes) >= w:
+            out[f"sma{w}"] = round(float(closes.rolling(w).mean().iloc[-1]), 2)
+    out["sma20_series"] = closes.rolling(20).mean().round(2).tolist() if len(closes) >= 20 else []
+    out["sma50_series"] = closes.rolling(50).mean().round(2).tolist() if len(closes) >= 50 else []
 
-    # RSI-14 (Wilder-style simple rolling mean).
+    # RSI-14.
     if len(closes) >= 15:
         delta = closes.diff()
         gain = delta.clip(lower=0).rolling(14).mean()
         loss = (-delta.clip(upper=0)).rolling(14).mean()
         rs = gain / loss.replace(0, np.nan)
-        rsi = 100 - (100 / (1 + rs))
-        # No losses over the window → maximum strength (RSI 100), not NaN.
-        rsi = rsi.where(loss != 0, 100.0)
-        last_rsi = rsi.iloc[-1]
-        out["rsi"] = round(float(last_rsi), 2) if pd.notna(last_rsi) else 50.0
+        rsi = (100 - 100 / (1 + rs)).where(loss != 0, 100.0)
+        last = rsi.iloc[-1]
+        out["rsi"] = round(float(last), 2) if pd.notna(last) else 50.0
 
     # MACD (12/26/9).
     if len(closes) >= 26:
@@ -92,134 +108,53 @@ def compute_technicals(df: pd.DataFrame) -> dict:
         ema26 = closes.ewm(span=26, adjust=False).mean()
         macd = ema12 - ema26
         signal = macd.ewm(span=9, adjust=False).mean()
-        out["macd"] = round(float(macd.iloc[-1]), 3)
-        out["macd_signal"] = round(float(signal.iloc[-1]), 3)
         out["macd_hist"] = round(float(macd.iloc[-1] - signal.iloc[-1]), 3)
 
-    # Momentum: % change over 5 and 20 sessions.
     if len(closes) >= 6:
         out["mom_5d"] = round(float((closes.iloc[-1] / closes.iloc[-6] - 1) * 100), 2)
     if len(closes) >= 21:
         out["mom_20d"] = round(float((closes.iloc[-1] / closes.iloc[-21] - 1) * 100), 2)
 
-    # Annualised volatility from daily log returns.
     rets = np.log(closes / closes.shift(1)).dropna()
     if len(rets) >= 10:
-        out["volatility_annual"] = round(float(rets.std() * math.sqrt(252) * 100), 2)
         out["daily_drift"] = float(rets.tail(20).mean())
         out["daily_vol"] = float(rets.tail(20).std())
 
-    # 30-session linear trend slope, normalised to % per day.
     window = closes.tail(30)
     if len(window) >= 10:
-        x = np.arange(len(window))
-        slope = np.polyfit(x, window.values, 1)[0]
+        slope = np.polyfit(np.arange(len(window)), window.values, 1)[0]
         out["trend_slope_pct"] = round(float(slope / window.mean() * 100), 3)
 
-    # 52-week position from chart meta (falls back to the visible window).
     meta = df.attrs.get("meta", {}) or {}
     low = meta.get("fiftyTwoWeekLow") or float(closes.min())
     high = meta.get("fiftyTwoWeekHigh") or float(closes.max())
     if high > low:
-        out["week52_low"] = round(float(low), 2)
-        out["week52_high"] = round(float(high), 2)
+        out["week52_low"], out["week52_high"] = round(float(low), 2), round(float(high), 2)
         out["week52_pos"] = round(float((closes.iloc[-1] - low) / (high - low) * 100), 1)
 
-    # Volume trend: last 5 sessions vs prior 20-session average.
     if "Volume" in df.columns:
         vol = df["Volume"].dropna().astype(float)
         if len(vol) >= 25:
-            recent = vol.tail(5).mean()
             base = vol.tail(25).head(20).mean()
             if base > 0:
-                out["volume_ratio"] = round(float(recent / base), 2)
+                out["volume_ratio"] = round(float(vol.tail(5).mean() / base), 2)
 
+    # Advanced indicators from the quant module.
+    out.update({f"boll_{k}": v for k, v in quant.bollinger(closes).items()})
+    out.update({f"atr_{k}": v for k, v in quant.atr(df).items()})
+    stoch = quant.stochastic(df)
+    if stoch:
+        out["stoch_k"], out["stoch_d"] = stoch["k"], stoch["d"]
+    out.update(quant.adx(df))
+    out.update(quant.obv(df))
     return out
 
 
 # ---------------------------------------------------------------------------
-# Signal scoring
+# News sentiment
 # ---------------------------------------------------------------------------
 
-def _score_signals(tech: dict, sentiment_score: float, sentiment_label: str) -> list[dict]:
-    """Return a list of signal dicts, each with score in [-1, 1], weight, verdict."""
-    signals: list[dict] = []
-
-    def verdict(score: float) -> str:
-        if score > 0.25:
-            return "Bullish"
-        if score < -0.25:
-            return "Bearish"
-        return "Neutral"
-
-    def add(key: str, name: str, score: float, display: str):
-        score = _clip(score)
-        signals.append(
-            {
-                "key": key,
-                "name": name,
-                "value": display,
-                "score": round(score, 3),
-                "weight": SIGNAL_WEIGHTS.get(key, 1.0),
-                "verdict": verdict(score),
-            }
-        )
-
-    # Trend slope.
-    if "trend_slope_pct" in tech:
-        s = _clip(tech["trend_slope_pct"] / 0.6)
-        add("trend", "Price Trend (30d)", s, f"{tech['trend_slope_pct']:+.2f}%/day")
-
-    # SMA cross.
-    if "sma20" in tech and "sma50" in tech:
-        gap = (tech["sma20"] - tech["sma50"]) / tech["sma50"] * 100
-        s = _clip(gap / 3.0)
-        state = "Golden (20>50)" if gap > 0 else "Death (20<50)"
-        add("sma_cross", "MA Cross 20/50", s, f"{state} {gap:+.1f}%")
-
-    # MACD histogram.
-    if "macd_hist" in tech and tech.get("last_price"):
-        norm = tech["macd_hist"] / tech["last_price"] * 100
-        s = _clip(norm / 0.8)
-        add("macd", "MACD Histogram", s, f"{tech['macd_hist']:+.3f}")
-
-    # Momentum (20d).
-    if "mom_20d" in tech:
-        s = _clip(tech["mom_20d"] / 12.0)
-        add("momentum", "Momentum (20d)", s, f"{tech['mom_20d']:+.2f}%")
-
-    # RSI — mean-reverting interpretation.
-    if "rsi" in tech:
-        rsi = tech["rsi"]
-        if rsi >= 70:
-            s = -_clip((rsi - 70) / 20 + 0.3)   # overbought → bearish
-        elif rsi <= 30:
-            s = _clip((30 - rsi) / 20 + 0.3)     # oversold → bullish
-        else:
-            s = (rsi - 50) / 40                  # mild directional bias
-        add("rsi", "RSI-14", s, f"{rsi:.1f}")
-
-    # 52-week position.
-    if "week52_pos" in tech:
-        pos = tech["week52_pos"]
-        s = _clip((pos - 50) / 50)
-        add("week52", "52-Week Position", s, f"{pos:.0f}% of range")
-
-    # Volume confirmation.
-    if "volume_ratio" in tech:
-        ratio = tech["volume_ratio"]
-        s = _clip((ratio - 1) * 0.8)
-        add("volume", "Volume Surge", s, f"{ratio:.2f}x avg")
-
-    # News sentiment.
-    add("sentiment", "News Sentiment", sentiment_score,
-        f"{sentiment_label} ({sentiment_score:+.2f})")
-
-    return signals
-
-
 def score_news(articles: list[dict]) -> tuple[float, str, dict]:
-    """Aggregate headline sentiment into a score in [-1, 1] + label + counts."""
     counts = {"Positive": 0, "Negative": 0, "Neutral": 0}
     for a in articles:
         counts[a.get("sentiment", "Neutral")] = counts.get(a.get("sentiment", "Neutral"), 0) + 1
@@ -227,13 +162,114 @@ def score_news(articles: list[dict]) -> tuple[float, str, dict]:
     if total == 0:
         return 0.0, "Neutral", counts
     score = _clip((counts["Positive"] - counts["Negative"]) / total)
-    if score > 0.15:
-        label = "Positive"
-    elif score < -0.15:
-        label = "Negative"
-    else:
-        label = "Neutral"
+    label = "Positive" if score > 0.15 else "Negative" if score < -0.15 else "Neutral"
     return round(score, 3), label, counts
+
+
+# ---------------------------------------------------------------------------
+# Signal scoring
+# ---------------------------------------------------------------------------
+
+def _score_signals(
+    tech: dict,
+    sentiment_score: float,
+    sentiment_label: str,
+    analyst: dict | None = None,
+) -> list[dict]:
+    """Return the flat list of scored signals (each tagged with its pillar)."""
+    signals: list[dict] = []
+
+    def add(key, name, score, display):
+        score = _clip(score)
+        signals.append({
+            "key": key, "name": name, "value": display, "score": round(score, 3),
+            "weight": SIGNAL_WEIGHTS.get(key, 1.0), "verdict": _verdict(score),
+            "pillar": _SIGNAL_PILLAR.get(key, "trend"),
+        })
+
+    # --- Trend ---
+    if "trend_slope_pct" in tech:
+        add("trend", "Price Trend (30d)", tech["trend_slope_pct"] / 0.6, f"{tech['trend_slope_pct']:+.2f}%/day")
+    if "sma20" in tech and "sma50" in tech:
+        gap = (tech["sma20"] - tech["sma50"]) / tech["sma50"] * 100
+        add("sma_cross", "MA Cross 20/50", gap / 3.0,
+            f"{'Golden' if gap > 0 else 'Death'} {gap:+.1f}%")
+    if "sma200" in tech and tech.get("last_price"):
+        gap200 = (tech["last_price"] - tech["sma200"]) / tech["sma200"] * 100
+        add("sma200", "Price vs 200-DMA", gap200 / 15.0, f"{gap200:+.1f}%")
+    if "adx" in tech:
+        strength = min(1.0, tech["adx"] / 40.0)
+        direction = 1 if tech.get("plus_di", 0) >= tech.get("minus_di", 0) else -1
+        add("adx", "Trend Strength (ADX)", direction * strength,
+            f"{tech['adx']:.0f} {'↑' if direction > 0 else '↓'}")
+
+    # --- Momentum ---
+    if "mom_20d" in tech:
+        add("momentum", "Momentum (20d)", tech["mom_20d"] / 12.0, f"{tech['mom_20d']:+.2f}%")
+    if "macd_hist" in tech and tech.get("last_price"):
+        add("macd", "MACD Histogram", tech["macd_hist"] / tech["last_price"] * 100 / 0.8,
+            f"{tech['macd_hist']:+.3f}")
+    if "stoch_k" in tech:
+        k = tech["stoch_k"]
+        s = -0.3 if k > 85 else 0.3 if k < 15 else (k - 50) / 50 * 0.6
+        add("stoch", "Stochastic %K", s, f"{k:.0f}")
+
+    # --- Mean-Reversion ---
+    if "rsi" in tech:
+        rsi = tech["rsi"]
+        if rsi >= 70:
+            s = -_clip((rsi - 70) / 20 + 0.3)
+        elif rsi <= 30:
+            s = _clip((30 - rsi) / 20 + 0.3)
+        else:
+            s = (rsi - 50) / 40
+        add("rsi", "RSI-14", s, f"{rsi:.1f}")
+    if "boll_pct_b" in tech:
+        pb = tech["boll_pct_b"]
+        sq = " · squeeze" if tech.get("boll_squeeze") else ""
+        add("bollinger", "Bollinger %B", (0.5 - pb) * 1.5, f"{pb:.2f}{sq}")
+
+    # --- Volume / Flow ---
+    if "volume_ratio" in tech:
+        add("volume", "Volume Surge", (tech["volume_ratio"] - 1) * 0.8, f"{tech['volume_ratio']:.2f}x avg")
+    if "obv_slope_norm" in tech:
+        add("obv", "On-Balance Volume", tech["obv_slope_norm"] * 3.0,
+            f"{'rising' if tech['obv_slope_norm'] >= 0 else 'falling'}")
+
+    # --- Sentiment ---
+    add("sentiment", "News Sentiment", sentiment_score, f"{sentiment_label} ({sentiment_score:+.2f})")
+
+    # --- Valuation / Analyst (optional) ---
+    if analyst:
+        upside = analyst.get("upside_pct")
+        if upside is not None:
+            add("analyst_target", "Analyst Target Upside", upside / 25.0, f"{upside:+.1f}% to mean")
+        rec_score = analyst.get("rec_score")
+        if rec_score is not None:
+            add("analyst_rating", "Analyst Consensus", rec_score,
+                f"{analyst.get('rec_key', 'n/a')} ({analyst.get('n_analysts', 0)})")
+        val = analyst.get("valuation_score")
+        if val is not None:
+            add("valuation", "Valuation", val, analyst.get("valuation_note", ""))
+
+    return signals
+
+
+def build_pillars(signals: list[dict]) -> list[dict]:
+    """Aggregate scored signals into pillar scores."""
+    pillars = []
+    for key, name, sig_keys, weight in PILLARS:
+        members = [s for s in signals if s["pillar"] == key]
+        if not members:
+            continue
+        tw = sum(s["weight"] for s in members) or 1
+        score = sum(s["score"] * s["weight"] for s in members) / tw
+        pillars.append({
+            "key": key, "name": name, "weight": weight,
+            "score": round(_clip(score), 3), "verdict": _verdict(score),
+            "signals": members,
+        })
+    return pillars
 
 
 # ---------------------------------------------------------------------------
@@ -241,156 +277,224 @@ def score_news(articles: list[dict]) -> tuple[float, str, dict]:
 # ---------------------------------------------------------------------------
 
 _REC_BANDS = [
-    (0.45, "Strong Buy", "Buy"),
-    (0.15, "Buy", "Buy"),
-    (-0.15, "Hold", "Hold"),
-    (-0.45, "Sell", "Sell"),
-    (-1.01, "Strong Sell", "Sell"),
+    (0.45, "Strong Buy", "Buy"), (0.15, "Buy", "Buy"),
+    (-0.15, "Hold", "Hold"), (-0.45, "Sell", "Sell"), (-1.01, "Strong Sell", "Sell"),
 ]
 
 
 def build_recommendation(signals: list[dict]) -> dict:
-    """Combine weighted signals into a recommendation, confidence, and probabilities."""
-    if not signals:
-        return {
-            "recommendation": "Hold", "action": "Hold", "confidence": 50,
-            "composite": 0.0, "probabilities": {"Buy": 33, "Hold": 34, "Sell": 33},
-            "agreement": 0,
-        }
+    """Blend pillar scores into a rating, confidence and probability split."""
+    pillars = build_pillars(signals)
+    if not pillars:
+        return {"recommendation": "Hold", "action": "Hold", "confidence": 50,
+                "composite": 0.0, "probabilities": {"Buy": 33, "Hold": 34, "Sell": 33},
+                "agreement": 0, "pillars": []}
 
-    total_w = sum(s["weight"] for s in signals)
-    composite = sum(s["score"] * s["weight"] for s in signals) / total_w
-    composite = _clip(composite)
+    tw = sum(p["weight"] for p in pillars)
+    composite = _clip(sum(p["score"] * p["weight"] for p in pillars) / tw)
 
-    # Probability distribution via softmax over action affinities.
-    buy_aff = composite
-    sell_aff = -composite
-    hold_aff = 0.35 - 0.9 * abs(composite)
-    probs = _softmax([buy_aff, hold_aff, sell_aff], temp=0.5)
-    prob_map = {
-        "Buy": round(probs[0] * 100),
-        "Hold": round(probs[1] * 100),
-        "Sell": round(probs[2] * 100),
-    }
-    # Fix rounding so it sums to 100.
-    drift = 100 - sum(prob_map.values())
-    prob_map[max(prob_map, key=prob_map.get)] += drift
+    probs = _softmax([composite, 0.35 - 0.9 * abs(composite), -composite], temp=0.5)
+    prob_map = {"Buy": round(probs[0] * 100), "Hold": round(probs[1] * 100), "Sell": round(probs[2] * 100)}
+    prob_map[max(prob_map, key=prob_map.get)] += 100 - sum(prob_map.values())
 
-    # Recommendation band.
     recommendation, action = "Hold", "Hold"
     for threshold, rec_label, act in _REC_BANDS:
         if composite >= threshold:
             recommendation, action = rec_label, act
             break
 
-    # Agreement: share of signals pointing the same way as the composite.
     direction = 1 if composite >= 0 else -1
-    agreeing = sum(1 for s in signals if (s["score"] > 0) == (direction > 0) and abs(s["score"]) > 0.05)
-    considered = sum(1 for s in signals if abs(s["score"]) > 0.05) or 1
-    agreement = round(agreeing / considered * 100)
-
-    confidence = max(prob_map.values())
+    considered = [s for s in signals if abs(s["score"]) > 0.05]
+    agreeing = sum(1 for s in considered if (s["score"] > 0) == (direction > 0))
+    agreement = round(agreeing / (len(considered) or 1) * 100)
 
     return {
-        "recommendation": recommendation,
-        "action": action,
-        "confidence": int(confidence),
+        "recommendation": recommendation, "action": action,
+        "confidence": int(prob_map.get(action, max(prob_map.values()))),
         "composite": round(composite, 3),
-        "probabilities": prob_map,
-        "agreement": agreement,
+        "probabilities": prob_map, "agreement": agreement, "pillars": pillars,
     }
 
 
 # ---------------------------------------------------------------------------
-# Forecast
+# Analyst data normalisation
+# ---------------------------------------------------------------------------
+
+def normalise_analyst(raw: dict, last_price: float | None) -> dict | None:
+    """Turn raw Yahoo financialData/keyStats into scored analyst/valuation inputs."""
+    if not raw:
+        return None
+    out: dict = {}
+    target = raw.get("target_mean")
+    if target and last_price:
+        out["target_mean"] = round(float(target), 2)
+        out["target_high"] = raw.get("target_high")
+        out["target_low"] = raw.get("target_low")
+        out["upside_pct"] = round((target / last_price - 1) * 100, 1)
+    if raw.get("rec_mean") is not None:
+        # Yahoo recommendationMean: 1=Strong Buy … 5=Strong Sell → score in [-1,1].
+        out["rec_mean"] = round(float(raw["rec_mean"]), 2)
+        out["rec_score"] = round(_clip((3.0 - raw["rec_mean"]) / 2.0), 3)
+        out["rec_key"] = (raw.get("rec_key") or "").replace("_", " ").title()
+        out["n_analysts"] = raw.get("n_analysts", 0)
+    # Lightweight valuation score from forward P/E and PEG.
+    pe = raw.get("forward_pe") or raw.get("trailing_pe")
+    peg = raw.get("peg")
+    if peg:
+        out["valuation_score"] = round(_clip((1.0 - peg) * 0.5), 3)
+        out["valuation_note"] = f"PEG {peg:.2f}"
+    elif pe:
+        out["valuation_score"] = round(_clip((25 - pe) / 40), 3)
+        out["valuation_note"] = f"P/E {pe:.1f}"
+    out["fundamentals"] = {k: raw[k] for k in (
+        "trailing_pe", "forward_pe", "peg", "profit_margins", "revenue_growth",
+        "earnings_growth", "roe", "debt_to_equity", "market_cap", "dividend_yield",
+    ) if raw.get(k) is not None}
+    return out or None
+
+
+# ---------------------------------------------------------------------------
+# Risk level + thesis
+# ---------------------------------------------------------------------------
+
+def risk_level(risk: dict) -> dict:
+    if not risk:
+        return {"label": "Unknown", "score": 0}
+    vol = risk.get("ann_volatility", 30)
+    beta = abs(risk.get("beta", 1.0))
+    dd = abs(risk.get("max_drawdown", 20))
+    score = 0
+    score += 2 if vol > 45 else 1 if vol > 28 else 0
+    score += 2 if beta > 1.5 else 1 if beta > 1.1 else 0
+    score += 2 if dd > 40 else 1 if dd > 22 else 0
+    label = "Low" if score <= 1 else "Moderate" if score <= 3 else "High" if score <= 4 else "Very High"
+    return {"label": label, "score": score}
+
+
+def build_thesis(tech, risk, mc, market_ctx, analyst, sentiment_label, pillars) -> dict:
+    bull, bear = [], []
+
+    def pscore(key):
+        return next((p["score"] for p in pillars if p["key"] == key), 0.0)
+
+    # Trend / moving averages.
+    if tech.get("sma200") and tech.get("last_price"):
+        if tech["last_price"] > tech["sma200"] and tech.get("sma50", 0) > tech["sma200"]:
+            bull.append("Price holds above both the 50- and 200-day averages — structural uptrend.")
+        elif tech["last_price"] < tech["sma200"]:
+            bear.append("Price trades below the 200-day average — longer-term trend is down.")
+    if tech.get("adx", 0) >= 25:
+        (bull if tech.get("plus_di", 0) >= tech.get("minus_di", 0) else bear).append(
+            f"Strong directional trend (ADX {tech['adx']:.0f}).")
+
+    if tech.get("mom_20d", 0) >= 6:
+        bull.append(f"Positive momentum: {tech['mom_20d']:+.1f}% over the last 20 sessions.")
+    elif tech.get("mom_20d", 0) <= -6:
+        bear.append(f"Negative momentum: {tech['mom_20d']:+.1f}% over the last 20 sessions.")
+
+    if tech.get("rsi", 50) >= 70:
+        bear.append(f"Overbought — RSI {tech['rsi']:.0f}; pullback risk elevated.")
+    elif tech.get("rsi", 50) <= 30:
+        bull.append(f"Oversold — RSI {tech['rsi']:.0f}; mean-reversion bounce possible.")
+
+    # Relative strength / regime.
+    if market_ctx:
+        if market_ctx.get("rs_3m", 0) >= 5:
+            bull.append(f"Outperforming SPY by {market_ctx['rs_3m']:+.0f}% over 3 months.")
+        elif market_ctx.get("rs_3m", 0) <= -5:
+            bear.append(f"Lagging SPY by {market_ctx['rs_3m']:+.0f}% over 3 months.")
+
+    # Monte Carlo.
+    if mc:
+        if mc.get("prob_up", 50) >= 55:
+            bull.append(f"Monte Carlo: {mc['prob_up']:.0f}% probability of gains over ~4 weeks.")
+        elif mc.get("prob_up", 50) <= 45:
+            bear.append(f"Monte Carlo: only {mc['prob_up']:.0f}% probability of gains over ~4 weeks.")
+
+    # Risk.
+    if risk:
+        if risk.get("sharpe", 0) >= 1.0:
+            bull.append(f"Attractive risk-adjusted return (Sharpe {risk['sharpe']:.2f}).")
+        elif risk.get("sharpe", 0) <= 0:
+            bear.append(f"Poor risk-adjusted return (Sharpe {risk['sharpe']:.2f}).")
+        if risk.get("ann_volatility", 0) >= 45:
+            bear.append(f"High volatility ({risk['ann_volatility']:.0f}% annualised).")
+        if abs(risk.get("beta", 1)) >= 1.5:
+            bear.append(f"High beta ({risk['beta']:.1f}) — amplifies market swings.")
+
+    # Analyst / valuation.
+    if analyst:
+        if analyst.get("upside_pct", 0) >= 8:
+            bull.append(f"Trades {analyst['upside_pct']:+.0f}% below the mean analyst target "
+                        f"${analyst.get('target_mean')}.")
+        elif analyst.get("upside_pct", 0) <= -5:
+            bear.append(f"Trades above the mean analyst target (${analyst.get('target_mean')}).")
+        if analyst.get("rec_score", 0) >= 0.3:
+            bull.append(f"Analyst consensus leans {analyst.get('rec_key', 'buy').lower()} "
+                        f"({analyst.get('n_analysts', 0)} analysts).")
+
+    if sentiment_label == "Positive":
+        bull.append("News flow is net positive.")
+    elif sentiment_label == "Negative":
+        bear.append("News flow is net negative.")
+
+    return {"bull": bull[:6], "bear": bear[:6], "risk": risk_level(risk)}
+
+
+# ---------------------------------------------------------------------------
+# Simple forecast (point estimate; Monte Carlo lives in quant)
 # ---------------------------------------------------------------------------
 
 def build_forecast(tech: dict, horizon_days: int = 21) -> dict | None:
-    """Project a short-term price move with a 1-sigma confidence band."""
     price = tech.get("last_price")
     if price is None:
         return None
     drift = tech.get("daily_drift", 0.0)
     vol = tech.get("daily_vol", 0.0)
-    trend = tech.get("trend_slope_pct", 0.0) / 100.0  # per-day fractional
-
-    # Blend realised drift with the regression trend, then annualise-clip.
+    trend = tech.get("trend_slope_pct", 0.0) / 100.0
     blended = 0.6 * drift + 0.4 * trend
-    projected_move = blended * horizon_days * 100
-    projected_move = max(-40.0, min(40.0, projected_move))
-
-    band = vol * math.sqrt(horizon_days) * 100 if vol else abs(projected_move) * 0.5
-    target = price * (1 + projected_move / 100)
+    projected = max(-40.0, min(40.0, blended * horizon_days * 100))
+    band = vol * math.sqrt(horizon_days) * 100 if vol else abs(projected) * 0.5
     return {
-        "horizon_days": horizon_days,
-        "projected_move_pct": round(projected_move, 2),
-        "target_price": round(target, 2),
-        "low": round(price * (1 + (projected_move - band) / 100), 2),
-        "high": round(price * (1 + (projected_move + band) / 100), 2),
+        "horizon_days": horizon_days, "projected_move_pct": round(projected, 2),
+        "target_price": round(price * (1 + projected / 100), 2),
+        "low": round(price * (1 + (projected - band) / 100), 2),
+        "high": round(price * (1 + (projected + band) / 100), 2),
         "band_pct": round(band, 2),
     }
 
 
 # ---------------------------------------------------------------------------
-# Event timeline (past + future)
+# Event timeline
 # ---------------------------------------------------------------------------
 
-def build_timeline(
-    df: pd.DataFrame,
-    calendar_events: list[dict],
-    articles: list[dict],
-    max_items: int = 14,
-) -> list[dict]:
-    """Merge recent price moves, dividends, headlines, and upcoming events."""
+def build_timeline(df, calendar_events, articles, max_items: int = 14) -> list[dict]:
     today = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
     timeline: list[dict] = []
-
     closes = _closes(df)
 
-    # --- Past: notable single-session moves (>|3.5%|). ---
     if len(closes) > 1:
         pct = closes.pct_change() * 100
-        big = pct[abs(pct) >= 3.5].tail(4)
-        for date, move in big.items():
-            d = date.strftime("%Y-%m-%d")
-            timeline.append(
-                {
-                    "date": d,
-                    "when": "past",
-                    "type": "move",
-                    "label": f"{'Rally' if move > 0 else 'Sell-off'} {move:+.1f}%",
-                    "detail": f"Close ${closes.loc[date]:.2f}",
-                }
-            )
+        for date, move in pct[abs(pct) >= 3.5].tail(4).items():
+            timeline.append({"date": date.strftime("%Y-%m-%d"), "when": "past", "type": "move",
+                             "label": f"{'Rally' if move > 0 else 'Sell-off'} {move:+.1f}%",
+                             "detail": f"Close ${closes.loc[date]:.2f}"})
 
-    # --- Past: dividends from chart events. ---
-    events = df.attrs.get("events", {}) or {}
-    for ev in (events.get("dividends", {}) or {}).values():
+    for ev in (df.attrs.get("events", {}) or {}).get("dividends", {}).values():
         d = datetime.fromtimestamp(ev["date"], tz=timezone.utc).strftime("%Y-%m-%d")
-        timeline.append(
-            {"date": d, "when": "past", "type": "dividend",
-             "label": f"Dividend ${ev.get('amount', 0):.2f}", "detail": "Paid to shareholders"}
-        )
+        timeline.append({"date": d, "when": "past", "type": "dividend",
+                         "label": f"Dividend ${ev.get('amount', 0):.2f}", "detail": "Paid to shareholders"})
 
-    # --- Past: latest headline as a marker. ---
     if articles:
-        top = articles[0]
-        timeline.append(
-            {"date": top["publishedAt"][:10], "when": "past", "type": "news",
-             "label": "Latest headline", "detail": top["title"][:90]}
-        )
+        timeline.append({"date": articles[0]["publishedAt"][:10], "when": "past", "type": "news",
+                         "label": "Latest headline", "detail": articles[0]["title"][:90]})
 
-    # --- Future: calendar events (earnings, dividends). ---
     for ev in calendar_events:
         when = "future" if ev["date"] >= today else "past"
-        timeline.append(
-            {"date": ev["date"], "when": when, "type": ev.get("type", "event"),
-             "label": ev.get("label", "Event"), "detail": ev.get("detail", "")}
-        )
+        timeline.append({"date": ev["date"], "when": when, "type": ev.get("type", "event"),
+                         "label": ev.get("label", "Event"), "detail": ev.get("detail", "")})
 
-    # Sort and trim, keeping a balance of past and future.
     timeline.sort(key=lambda e: e["date"])
     future = [e for e in timeline if e["when"] == "future"]
     past = [e for e in timeline if e["when"] == "past"]
-    trimmed = past[-(max_items - len(future)):] + future if future else past[-max_items:]
-    return trimmed
+    return (past[-(max_items - len(future)):] + future) if future else past[-max_items:]

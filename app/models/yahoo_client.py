@@ -44,6 +44,7 @@ class YahooClient:
         self._session: requests.Session | None = None
         self._crumb: str | None = None
         self._crumb_ts: float = 0.0
+        self._crumb_cooldown_until: float = 0.0  # skip crumb attempts while throttled
 
     # ------------------------------------------------------------------
     # Session / crumb management
@@ -61,30 +62,38 @@ class YahooClient:
         return s
 
     def _session_ready(self) -> requests.Session:
-        """Return a session with a fresh crumb (cached for ~10 minutes)."""
+        """Return a session with a fresh crumb (cached ~10 min).
+
+        If the crumb endpoint is being rate-limited, back off entirely for a
+        cooldown window so crumb-gated calls fail fast instead of hammering it.
+        """
         if self._session is not None and self._crumb and (time.time() - self._crumb_ts) < 600:
             return self._session
+        if time.time() < self._crumb_cooldown_until:
+            return self._plain_session()  # still cooling down — no crumb
 
         session = self._new_session()
         try:
-            # Priming the cookie jar is what unlocks the crumb endpoint.
             session.get("https://fc.yahoo.com", timeout=15)
-            resp = session.get(
-                "https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=15
-            )
+            resp = session.get("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=15)
             crumb = resp.text.strip()
             if resp.status_code == 200 and crumb and "<" not in crumb:
                 self._crumb = crumb
                 self._crumb_ts = time.time()
-                self._session = session
-                logger.info("Yahoo crumb acquired")
             else:
-                logger.warning("Crumb endpoint returned unexpected payload: %r", crumb[:60])
-                self._session = session  # keep cookies; some endpoints still work
+                # Throttled or blocked — stop trying for a while.
+                self._crumb = None
+                self._crumb_cooldown_until = time.time() + 120
+                logger.warning("Crumb unavailable (%s) — cooling down crumb calls", resp.status_code)
+            self._session = session
         except Exception as exc:  # noqa: BLE001
+            self._crumb_cooldown_until = time.time() + 120
             logger.warning("Failed to acquire Yahoo crumb: %s", exc)
             self._session = session
         return self._session
+
+    def _crumb_available(self) -> bool:
+        return bool(self._session_ready() and self._crumb)
 
     def _plain_session(self) -> requests.Session:
         """A lightweight session (no crumb priming) for endpoints that don't need auth."""
@@ -97,7 +106,7 @@ class YahooClient:
         """GET a JSON endpoint with retry/backoff on 429 across both mirrors."""
         session = session or self._plain_session()
         delay = 1.0
-        for attempt in range(4):
+        for attempt in range(3):
             try:
                 resp = session.get(url, timeout=20)
                 if resp.status_code == 429:
@@ -171,6 +180,9 @@ class YahooClient:
     # ------------------------------------------------------------------
 
     def get_quote_summary(self, ticker: str, modules: list[str]) -> dict:
+        # Fail fast when the crumb endpoint is throttled, rather than hammering it.
+        if not self._crumb_available():
+            return {}
         mod = "%2C".join(modules)
         for _ in range(2):  # one extra pass if the crumb was stale
             session = self._session_ready()
@@ -221,6 +233,53 @@ class YahooClient:
             "city": profile.get("city", "") or "",
             "employees": profile.get("fullTimeEmployees", 0) or 0,
         }
+
+    def get_quote_search(self, ticker: str) -> dict:
+        """Resolve a ticker's real name without a crumb (public search endpoint)."""
+        url = (f"https://query1.finance.yahoo.com/v1/finance/search"
+               f"?q={ticker}&quotesCount=1&newsCount=0")
+        payload = self._request_json(url, self._plain_session())
+        if not payload or payload.get("__auth_error__"):
+            return {}
+        quotes = payload.get("quotes") or []
+        if not quotes:
+            return {}
+        q = quotes[0]
+        name = q.get("longname") or q.get("shortname") or ""
+        return {"name": name, "exchange": q.get("exchange", ""),
+                "quote_type": q.get("quoteType", "")} if name else {}
+
+    def get_fundamentals(self, ticker: str) -> dict:
+        """Best-effort analyst consensus + fundamentals (needs a crumb)."""
+        summary = self.get_quote_summary(
+            ticker, ["financialData", "defaultKeyStatistics", "summaryDetail"]
+        )
+        if not summary:
+            return {}
+        fd = summary.get("financialData", {}) or {}
+        ks = summary.get("defaultKeyStatistics", {}) or {}
+        sd = summary.get("summaryDetail", {}) or {}
+        r = self._raw
+        out = {
+            "target_mean": r(fd, "targetMeanPrice"),
+            "target_high": r(fd, "targetHighPrice"),
+            "target_low": r(fd, "targetLowPrice"),
+            "rec_mean": r(fd, "recommendationMean"),
+            "rec_key": fd.get("recommendationKey"),
+            "n_analysts": r(fd, "numberOfAnalystOpinions"),
+            "profit_margins": r(fd, "profitMargins"),
+            "revenue_growth": r(fd, "revenueGrowth"),
+            "earnings_growth": r(fd, "earningsGrowth"),
+            "roe": r(fd, "returnOnEquity"),
+            "debt_to_equity": r(fd, "debtToEquity"),
+            "trailing_pe": r(sd, "trailingPE") or r(ks, "trailingPE"),
+            "forward_pe": r(sd, "forwardPE") or r(ks, "forwardPE"),
+            "peg": r(ks, "pegRatio"),
+            "market_cap": r(sd, "marketCap") or r(ks, "marketCap"),
+            "beta": r(ks, "beta") or r(sd, "beta"),
+            "dividend_yield": r(sd, "dividendYield"),
+        }
+        return {k: v for k, v in out.items() if v is not None}
 
     def get_calendar_events(self, ticker: str) -> list[dict]:
         """Return upcoming events (earnings, ex-dividend, dividend) as dated dicts."""

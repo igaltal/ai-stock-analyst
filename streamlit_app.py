@@ -22,14 +22,21 @@ from plotly.subplots import make_subplots
 from ui_theme import (
     CYBER_CSS,
     DIR_COLOR,
+    analyst_panel_html,
     confidence_ring_html,
+    context_bar_html,
     forecast_card_html,
+    fundamentals_html,
     header_html,
+    monte_carlo_stats_html,
     news_feed_html,
+    pillar_breakdown_html,
     probability_bar_html,
     rating_banner_html,
+    risk_panel_html,
     scan_terminal_html,
     signal_matrix_html,
+    thesis_html,
     timeline_html,
 )
 
@@ -155,6 +162,33 @@ def price_chart(data: dict) -> go.Figure:
     return fig
 
 
+def monte_carlo_chart(mc: dict) -> go.Figure | None:
+    bands = mc.get("bands") if mc else None
+    if not bands:
+        return None
+    x = list(range(len(bands[50])))
+    fig = go.Figure()
+    # 5–95 and 25–75 shaded bands around the median path.
+    for lo, hi, fill in ((5, 95, "rgba(75,147,255,0.10)"), (25, 75, "rgba(75,147,255,0.18)")):
+        fig.add_trace(go.Scatter(x=x, y=bands[hi], mode="lines",
+                                 line=dict(width=0), hoverinfo="skip", showlegend=False))
+        fig.add_trace(go.Scatter(x=x, y=bands[lo], mode="lines", line=dict(width=0),
+                                 fill="tonexty", fillcolor=fill, hoverinfo="skip",
+                                 name=f"{lo}–{hi} pct"))
+    fig.add_trace(go.Scatter(x=x, y=bands[50], mode="lines", name="Median",
+                             line=dict(color="#4b93ff", width=2)))
+    axis = dict(showgrid=True, gridcolor="rgba(255,255,255,0.035)", zeroline=False,
+                color="#5f6b7a", tickfont=dict(family="IBM Plex Mono", size=10))
+    fig.update_layout(
+        height=240, margin=dict(l=0, r=0, t=6, b=0),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        showlegend=False, hovermode="x unified",
+        xaxis={**axis, "title": dict(text="trading days ahead", font=dict(size=9, color="#5f6b7a"))},
+        yaxis=axis,
+    )
+    return fig
+
+
 # ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
@@ -240,45 +274,86 @@ def render_dashboard(data: dict) -> None:
     ] + [entry]
 
     live = data.get("data_quality") == "live"
+    thesis = data.get("thesis") or {}
+    risk = data.get("risk") or {}
+    mc = data.get("monte_carlo") or {}
+    analyst = data.get("analyst") or {}
+    market_ctx = data.get("market_context") or {}
+    price = data.get("current_price")
+
     st.markdown(
         rating_banner_html(
             ticker=data["ticker"], company=data["company_name"], rating=an["rating"],
             action=action, confidence=an.get("confidence", 0),
-            price=data.get("current_price"), change=data.get("price_change"),
+            price=price, change=data.get("price_change"),
             change_pct=data.get("price_change_pct"), live=live,
             sector=ci.get("sector", ""), industry=ci.get("industry", ""),
         ),
         unsafe_allow_html=True,
     )
+    st.markdown(
+        context_bar_html(market_ctx, thesis.get("risk", {}).get("label", ""), live),
+        unsafe_allow_html=True,
+    )
 
+    # --- Row 1: factor pillars + verdict ---
     left, right = st.columns([2, 1], gap="large")
-
     with left:
+        section("Factor pillars")
+        st.markdown(pillar_breakdown_html(data.get("pillars", [])), unsafe_allow_html=True)
         section("Signal matrix")
         st.markdown(signal_matrix_html(data.get("signals", [])), unsafe_allow_html=True)
-
-        section("Price &amp; volume")
-        st.plotly_chart(price_chart(data), use_container_width=True,
-                        config={"displayModeBar": False})
-
-        section("Event timeline")
-        st.markdown(timeline_html(data.get("timeline", [])), unsafe_allow_html=True)
-
     with right:
-        section("Confidence")
+        section("Verdict")
         st.markdown(
             confidence_ring_html(action, an.get("confidence", 0),
                                  an.get("agreement", 0), an.get("composite", 0)),
             unsafe_allow_html=True,
         )
-        section("Recommendation odds")
         st.markdown(probability_bar_html(an.get("probabilities", {})), unsafe_allow_html=True)
 
-        if data.get("forecast"):
-            section("Forecast")
-            st.markdown(forecast_card_html(data["forecast"], data.get("current_price")),
-                        unsafe_allow_html=True)
+    # --- Row 2: Monte Carlo ---
+    if mc:
+        section("Monte Carlo simulation · 6,000 paths")
+        mcl, mcr = st.columns([2, 1], gap="large")
+        with mcl:
+            fan = monte_carlo_chart(mc)
+            if fan is not None:
+                st.plotly_chart(fan, use_container_width=True, config={"displayModeBar": False})
+        with mcr:
+            st.markdown(monte_carlo_stats_html(mc), unsafe_allow_html=True)
 
+    # --- Row 3: Bull / Bear thesis ---
+    section("Investment thesis")
+    st.markdown(thesis_html(thesis), unsafe_allow_html=True)
+
+    # --- Row 4: Risk + Analyst / Fundamentals ---
+    if risk or analyst:
+        rl, rr = st.columns(2, gap="large")
+        with rl:
+            section("Risk analytics")
+            st.markdown(risk_panel_html(risk), unsafe_allow_html=True)
+        with rr:
+            if analyst and analyst.get("target_mean"):
+                section("Analyst consensus")
+                st.markdown(analyst_panel_html(analyst, price), unsafe_allow_html=True)
+            elif data.get("forecast"):
+                section("Forecast")
+                st.markdown(forecast_card_html(data["forecast"], price), unsafe_allow_html=True)
+
+    fund = (analyst or {}).get("fundamentals")
+    if fund:
+        section("Fundamentals")
+        st.markdown(fundamentals_html(fund), unsafe_allow_html=True)
+
+    # --- Row 5: Price chart + timeline ---
+    section("Price &amp; volume · 1Y")
+    st.plotly_chart(price_chart(data), use_container_width=True, config={"displayModeBar": False})
+
+    section("Event timeline")
+    st.markdown(timeline_html(data.get("timeline", [])), unsafe_allow_html=True)
+
+    # --- Row 6: brief + news ---
     section("Analyst brief")
     st.markdown(
         f"<div class='card brief'><p>{an['summary']}</p><p class='r'>{an['reasoning']}</p></div>",

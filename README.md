@@ -20,17 +20,33 @@ random.
 - **Past & upcoming events** — a merged timeline of recent price shocks and
   dividends plus **upcoming earnings and ex-dividend dates** scraped from the
   Yahoo calendar.
-- **Quantitative intelligence engine** — scores a weighted **signal matrix**
-  (Price Trend, MA-Cross, MACD, Momentum, RSI, 52-Week Position, Volume,
-  News Sentiment) into:
+- **Multi-factor intelligence engine** — scores signals across six **pillars**
+  (Trend, Momentum, Mean-Reversion, Volume/Flow, Sentiment and, when available,
+  Valuation/Analyst) into:
   - a rating (Strong Buy → Strong Sell) and an `action` (Buy/Hold/Sell),
   - a **confidence %** and **signal-agreement %**,
-  - a **Buy/Hold/Sell probability distribution** (softmax over signal affinities),
-  - a short-term **price forecast** with a 1σ confidence band.
+  - a **Buy/Hold/Sell probability distribution** (softmax over pillar affinities),
+  - an auto-generated **bull / bear thesis** derived from the data.
+- **Full technical suite** — RSI, MACD, moving-average cross, price-vs-200-DMA,
+  **ADX** trend strength, **Bollinger Bands** (%B + squeeze), **Stochastic**,
+  **OBV**, momentum, volume surge.
+- **Institutional risk analytics** — annualised return & volatility, **Sharpe**
+  and **Sortino** ratios, **maximum drawdown**, historical **VaR/CVaR**, and
+  **beta / alpha / correlation vs SPY** (real benchmark data).
+- **Monte Carlo simulation** — a seeded 6,000-path geometric-Brownian-motion
+  forecast giving P(gain), expected move, 5th–95th-percentile price bands and a
+  fan chart. Deterministic: same inputs → same probabilities.
+- **Analyst consensus & fundamentals** (best-effort) — mean/high/low price
+  targets, consensus rating and analyst count, plus P/E, forward P/E, PEG,
+  margins, growth, ROE and more from Yahoo.
+- **Market context** — SPY risk-on/off regime and the stock's relative strength
+  vs SPY over 1 and 3 months.
 - **Terminal UI** — a restrained, Bloomberg-grade dark interface (Inter +
   IBM Plex Mono, hairline borders, tabular figures, one accent colour): a live
-  scan log, a confidence ring, a stacked Buy/Hold/Sell bar, a color-coded signal
-  matrix, an event timeline, a price chart, and a live news feed. English UI.
+  scan log, factor-pillar bars, a confidence ring, a stacked Buy/Hold/Sell bar,
+  a color-coded signal matrix, a Monte Carlo fan chart, risk & fundamentals
+  tiles, an analyst-target scale, a bull/bear thesis, an event timeline, a price
+  chart and a live news feed. English UI.
 - **Optional GPT narrative** — if an OpenAI key is present the analyst brief is
   written by `gpt-4o-mini`; otherwise a built-in data-driven writer produces the
   same brief from the computed signals.
@@ -39,10 +55,11 @@ random.
 
 ```
 app/models/
-  yahoo_client.py     # low-level Yahoo JSON client (prices, profile, calendar)
+  yahoo_client.py     # low-level Yahoo JSON client (prices, profile, calendar, fundamentals)
   news_scraper.py     # RSS news scraping + headline sentiment tagging
+  quant.py            # risk analytics, Monte Carlo, beta vs SPY, advanced TA
   data_sources.py     # FinancialDataManager: fans across sources, TTL caching
-  intelligence.py     # signals, scoring, probabilities, forecast, timeline
+  intelligence.py     # pillars, scoring, probabilities, thesis, forecast, timeline
   stock_analyzer.py   # orchestration + narrative (GPT or local writer)
 app/api/stock_routes.py  # Flask POST /api/stock/analyze
 ui_theme.py           # design system CSS + HTML component builders

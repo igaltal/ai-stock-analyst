@@ -157,5 +157,85 @@ class TestFinancialDataManagerCaching(unittest.TestCase):
         self.assertIsNot(d1, d2)
 
 
+class TestQuant(unittest.TestCase):
+    def _df(self, n=252, mu=0.0008, sig=0.02, base=100.0, seed=1):
+        import numpy as np
+        rng = np.random.default_rng(seed)
+        dates = pd.date_range(end="2025-01-01", periods=n, freq="D")
+        p = base * np.exp(np.cumsum(rng.normal(mu, sig, n)))
+        return pd.DataFrame({"Open": p, "High": p * 1.01, "Low": p * 0.99,
+                             "Close": p, "Volume": rng.integers(1_000_000, 5_000_000, n)},
+                            index=dates)
+
+    def test_indicators(self):
+        from app.models import quant
+        df = self._df()
+        self.assertIn("pct_b", quant.bollinger(df["Close"]))
+        self.assertIn("atr", quant.atr(df))
+        self.assertIn("k", quant.stochastic(df))
+        self.assertIn("adx", quant.adx(df))
+        self.assertIn("obv_slope_norm", quant.obv(df))
+
+    def test_risk_metrics(self):
+        from app.models import quant
+        risk = quant.compute_risk(self._df(seed=2), self._df(mu=0.0004, sig=0.011, base=400, seed=3))
+        for key in ("ann_return", "ann_volatility", "sharpe", "sortino",
+                    "max_drawdown", "var_95", "beta", "correlation"):
+            self.assertIn(key, risk)
+        self.assertLessEqual(risk["max_drawdown"], 0)
+
+    def test_monte_carlo_deterministic_and_bounded(self):
+        from app.models import quant
+        df = self._df()
+        risk = quant.compute_risk(df)
+        mc1 = quant.monte_carlo(df["Close"].iloc[-1], risk["mu_daily"], risk["sigma_daily"], seed_key="X")
+        mc2 = quant.monte_carlo(df["Close"].iloc[-1], risk["mu_daily"], risk["sigma_daily"], seed_key="X")
+        self.assertEqual(mc1["prob_up"], mc2["prob_up"])
+        self.assertEqual(mc1["p50"], mc2["p50"])
+        self.assertTrue(0 <= mc1["prob_up"] <= 100)
+        self.assertLessEqual(mc1["p5"], mc1["p50"])
+        self.assertLessEqual(mc1["p50"], mc1["p95"])
+        self.assertEqual(len(mc1["bands"][50]), mc1["horizon"] + 1)
+
+
+class TestPillarsAndThesis(unittest.TestCase):
+    def test_pillars_and_recommendation(self):
+        df = make_price_df(252, trend=0.6)
+        df.attrs["meta"] = {"fiftyTwoWeekLow": float(df["Close"].min()),
+                            "fiftyTwoWeekHigh": float(df["Close"].max())}
+        tech = intel.compute_technicals(df)
+        signals = intel._score_signals(tech, 0.3, "Positive")
+        rec = intel.build_recommendation(signals)
+        self.assertIn("pillars", rec)
+        self.assertTrue(len(rec["pillars"]) >= 3)
+        self.assertEqual(sum(rec["probabilities"].values()), 100)
+        # Confidence must equal the recommended action's probability.
+        self.assertEqual(rec["confidence"], rec["probabilities"][rec["action"]])
+
+    def test_normalise_analyst(self):
+        a = intel.normalise_analyst(
+            {"target_mean": 150, "rec_mean": 2.0, "rec_key": "buy", "n_analysts": 20,
+             "forward_pe": 22, "peg": 1.2, "profit_margins": 0.2}, 120)
+        self.assertAlmostEqual(a["upside_pct"], 25.0, places=1)
+        self.assertGreater(a["rec_score"], 0)
+        self.assertIn("fundamentals", a)
+
+    def test_thesis_structure(self):
+        from app.models import quant
+        df = make_price_df(252, trend=0.6)
+        df.attrs["meta"] = {"fiftyTwoWeekLow": float(df["Close"].min()),
+                            "fiftyTwoWeekHigh": float(df["Close"].max())}
+        tech = intel.compute_technicals(df)
+        risk = quant.compute_risk(df)
+        mc = quant.monte_carlo(tech["last_price"], risk["mu_daily"], risk["sigma_daily"], seed_key="T")
+        signals = intel._score_signals(tech, 0.2, "Positive")
+        rec = intel.build_recommendation(signals)
+        thesis = intel.build_thesis(tech, risk, mc, {}, None, "Positive", rec["pillars"])
+        self.assertIn("bull", thesis)
+        self.assertIn("bear", thesis)
+        self.assertIn("risk", thesis)
+        self.assertIn(thesis["risk"]["label"], ("Low", "Moderate", "High", "Very High"))
+
+
 if __name__ == "__main__":
     unittest.main()

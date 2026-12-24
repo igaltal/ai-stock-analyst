@@ -68,10 +68,17 @@ class YahooFinanceSource(DataSource):
         profile = self.client.get_company_profile(ticker)
         if profile and profile.get("name"):
             return profile
+        # Crumb throttled: at least resolve the real name via the search endpoint.
+        search = self.client.get_quote_search(ticker)
+        if search.get("name"):
+            return {**self._EMPTY, "name": search["name"]}
         return {**self._EMPTY, "name": ""}
 
     def get_calendar_events(self, ticker: str) -> list[dict]:
         return self.client.get_calendar_events(ticker)
+
+    def get_fundamentals(self, ticker: str) -> dict:
+        return self.client.get_fundamentals(ticker)
 
 
 # ---------------------------------------------------------------------------
@@ -218,10 +225,12 @@ class FinancialDataManager:
         self._news_cache: TTLCache = TTLCache(maxsize=64, ttl=1800)     # 30 min
         self._info_cache: TTLCache = TTLCache(maxsize=128, ttl=3600)    # 60 min
         self._events_cache: TTLCache = TTLCache(maxsize=128, ttl=3600)  # 60 min
+        self._fund_cache: TTLCache = TTLCache(maxsize=128, ttl=3600)    # 60 min
+        self._bench_cache: TTLCache = TTLCache(maxsize=4, ttl=900)      # 15 min
 
     # -- prices -------------------------------------------------------------
 
-    def get_stock_data(self, ticker: str, period: str = "6mo") -> pd.DataFrame:
+    def get_stock_data(self, ticker: str, period: str = "1y") -> pd.DataFrame:
         key = f"{ticker}:{period}"
         if key in self._stock_cache:
             return self._stock_cache[key]
@@ -231,6 +240,24 @@ class FinancialDataManager:
                 self._stock_cache[key] = df
                 return df
         return pd.DataFrame()
+
+    def get_benchmark(self, period: str = "1y", symbol: str = "SPY") -> pd.DataFrame:
+        key = f"{symbol}:{period}"
+        if key in self._bench_cache:
+            return self._bench_cache[key]
+        df = self.yahoo.get_stock_data(symbol, period)
+        if not df.empty:
+            self._bench_cache[key] = df
+        return df
+
+    # -- fundamentals / analyst consensus (best-effort) ---------------------
+
+    def get_fundamentals(self, ticker: str) -> dict:
+        if ticker in self._fund_cache:
+            return self._fund_cache[ticker]
+        data = self.yahoo.get_fundamentals(ticker)
+        self._fund_cache[ticker] = data
+        return data
 
     # -- company info -------------------------------------------------------
 
